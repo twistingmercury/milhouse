@@ -168,6 +168,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
     if args.version:
         print(_version_line())
+        print("“Everything's coming up Milhouse!”")
         return 0
 
     started = _startup_checks(parser, args)

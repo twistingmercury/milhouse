@@ -16,7 +16,10 @@ def test_version_flag() -> None:
     res = run_milhouse("--version")
 
     assert res.code == 0, res
-    assert re.fullmatch(r"milhouse version: \S+ [a-z]+/\S+\n", res.out)
+    assert re.fullmatch(
+        r"milhouse version: \S+ [a-z]+/\S+\n“Everything's coming up Milhouse!”\n",
+        res.out,
+    )
 
 
 def test_help_flag() -> None:

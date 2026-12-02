@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `LICENSE` file (MIT) and the package metadata PyPI shows: the
   description, the author, keywords, classifiers, and links to the
   repository, the wiki, and this changelog.
+- `milhouse --version` prints “Everything's coming up Milhouse!” under the
+  version line.
 
 ### Changed
 
