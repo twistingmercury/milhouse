@@ -72,21 +72,9 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           ls "dist/milhouse-${VERSION}-"*.whl "dist/milhouse-${VERSION}.tar.gz"
 
-      - name: Publish to TestPyPI
-        if: contains(github.ref_name, 'rc')
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          repository-url: https://test.pypi.org/legacy/
-          skip-existing: true
-
-      - name: Publish to PyPI
-        if: ${{ !contains(github.ref_name, 'rc') }}
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          skip-existing: true
-
-      # An rc tag has no CHANGELOG.md section, so it gets a stand-in body
-      # instead of an empty release.
+      # Runs before the uploads so a final tag missing its CHANGELOG.md
+      # section stops here, before anything reaches the index. An rc tag has
+      # no section, so it gets a stand-in body instead.
       - name: Write release notes
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -102,6 +90,19 @@ jobs:
               esac
               printf "Release candidate %s. Published to TestPyPI for rehearsal; not on PyPI.\n" "${GITHUB_REF_NAME}" > notes.md
           fi
+
+      - name: Publish to TestPyPI
+        if: contains(github.ref_name, 'rc')
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
+      - name: Publish to PyPI
+        if: ${{ !contains(github.ref_name, 'rc') }}
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
 
       # Runs after the index upload so a release never exists for a version
       # the index rejected, and skips an existing release so a re-run after a
