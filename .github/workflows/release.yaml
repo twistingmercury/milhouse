@@ -24,7 +24,11 @@ jobs:
           fetch-depth: 0  # git describe needs the tag to set the version
           persist-credentials: false
 
+      # The tag that triggered the run sets the version, not whichever tag
+      # git describe finds newest on this commit.
       - name: Run Docker-first build
+        env:
+          BUILD_VER: ${{ github.ref_name }}
         run: ./build/build.sh
 
       - name: Upload the distributions
@@ -49,12 +53,7 @@ jobs:
       contents: write
 
     steps:
-      - name: Download the distributions
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: dist/
-
+      # Runs before the download because checkout empties the workspace.
       - name: Checkout the changelog
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,15 +61,29 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
+      - name: Download the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Check the version matches the tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ls "dist/milhouse-${VERSION}-"*.whl "dist/milhouse-${VERSION}.tar.gz"
+
       - name: Publish to TestPyPI
         if: contains(github.ref_name, 'rc')
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
 
       - name: Publish to PyPI
         if: ${{ !contains(github.ref_name, 'rc') }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
 
       # An rc tag has no CHANGELOG.md section, so it gets a stand-in body
       # instead of an empty release.
@@ -83,12 +96,16 @@ jobs:
               found { print }
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
+              case "${GITHUB_REF_NAME}" in
+                  *rc*) ;;
+                  *) printf "CHANGELOG.md has no section for %s\n" "${VERSION}" >&2; exit 1 ;;
+              esac
               printf "Release candidate %s. Published to TestPyPI for rehearsal; not on PyPI.\n" "${GITHUB_REF_NAME}" > notes.md
           fi
 
       # Runs after the index upload so a release never exists for a version
       # the index rejected, and skips an existing release so a re-run after a
-      # partial failure succeeds.
+      # partial failure succeeds (the uploads skip files already on the index).
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
