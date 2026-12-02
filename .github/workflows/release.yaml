@@ -119,4 +119,4 @@ jobs:
           case "${GITHUB_REF_NAME}" in
               *rc*) prerelease="--prerelease" ;;
           esac
-          gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file notes.md ${prerelease} dist/milhouse-*
+          gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file notes.md ${prerelease} dist/milhouse-*.whl dist/milhouse-*.tar.gz
