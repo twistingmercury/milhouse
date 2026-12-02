@@ -1,0 +1,122 @@
+name: Release
+
+# A version tag publishes the wheel. An rc tag goes to TestPyPI as a
+# rehearsal; a final tag goes to PyPI. Both wait for the owner's approval
+# in the pypi environment and upload under trusted publishing, so no token
+# is stored anywhere.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+"
+
+jobs:
+  build:
+    name: Build the wheel
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # git describe needs the tag to set the version
+          persist-credentials: false
+
+      # The tag that triggered the run sets the version, not whichever tag
+      # git describe finds newest on this commit.
+      - name: Run Docker-first build
+        env:
+          BUILD_VER: ${{ github.ref_name }}
+        run: ./build/build.sh
+
+      - name: Upload the distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            dist/milhouse-*.whl
+            dist/milhouse-*.tar.gz
+          if-no-files-found: error
+
+  # Kept apart from the build so a compromised build step never runs where
+  # the publishing credential lives. This job sees only the built files and
+  # CHANGELOG.md.
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: write
+
+    steps:
+      # Runs before the download because checkout empties the workspace.
+      - name: Checkout the changelog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Check the version matches the tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ls "dist/milhouse-${VERSION}-"*.whl "dist/milhouse-${VERSION}.tar.gz"
+
+      # Runs before the uploads so a final tag missing its CHANGELOG.md
+      # section stops here, before anything reaches the index. An rc tag has
+      # no section, so it gets a stand-in body instead.
+      - name: Write release notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v version="${VERSION}" '
+              $0 == "## [" version "]" || index($0, "## [" version "] ") == 1 { found = 1; next }
+              /^## \[/ { found = 0 }
+              found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+              case "${GITHUB_REF_NAME}" in
+                  *rc*) ;;
+                  *) printf "CHANGELOG.md has no section for %s\n" "${VERSION}" >&2; exit 1 ;;
+              esac
+              printf "Release candidate %s. Published to TestPyPI for rehearsal; not on PyPI.\n" "${GITHUB_REF_NAME}" > notes.md
+          fi
+
+      - name: Publish to TestPyPI
+        if: contains(github.ref_name, 'rc')
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
+      - name: Publish to PyPI
+        if: ${{ !contains(github.ref_name, 'rc') }}
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+
+      # Runs after the index upload so a release never exists for a version
+      # the index rejected, and skips an existing release so a re-run after a
+      # partial failure succeeds (the uploads skip files already on the index).
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+              printf "release %s already exists; skipping\n" "${GITHUB_REF_NAME}"
+              exit 0
+          fi
+          prerelease=""
+          case "${GITHUB_REF_NAME}" in
+              *rc*) prerelease="--prerelease" ;;
+          esac
+          gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file notes.md ${prerelease} dist/milhouse-*

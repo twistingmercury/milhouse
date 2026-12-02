@@ -6,6 +6,8 @@
 > **Maturity Level**: Emerging - in active, initial development; expect breaking changes.</br>
 > **Version**: v0.6.0
 >
+> *“Everything's coming up Milhouse!”*
+>
 > - **Emerging**: Prototype, not production-ready, expect breaking changes
 > - **Basic**: Production-ready but actively evolving, expect minor version changes
 > - **Mature**: Stable, battle-tested, changes are rare
@@ -14,18 +16,38 @@
 
 ## Table of Contents
 
+- [Install](#install)
 - [Usage](#usage)
 - [How it works](#how-it-works)
 - [Key Considerations](#key-considerations)
 - [Development Considerations](#development-considerations)
 - [Versioning](#versioning)
 
+## Install
+
+You need [uv](https://docs.astral.sh/uv/) and the `claude` CLI on your PATH.
+
+```sh
+uv tool install milhouse
+```
+
+To update later:
+
+```sh
+uv tool upgrade milhouse
+```
+
+Each release is also on the [releases page](https://github.com/twistingmercury/milhouse/releases)
+as a wheel, and the wiki's [Install](https://github.com/twistingmercury/milhouse/wiki/Install)
+page has the details. To build from source instead, see
+[Contributing](https://github.com/twistingmercury/milhouse/wiki/Contributing).
+
 ## Usage
 
 `milhouse` runs ["ralph loops"](https://ghuntley.com/loop/) with Claude Code: it works through
 a `tasks.yaml` list, one fresh Claude session per task. It began as the Python port of
 [gralph](https://github.com/twistingmercury/gralph) and has since evolved beyond it
-([ADR-022](docs/design/02_architectural_decisions.md#adr-022-alr-has-evolved-beyond-gralph)).
+([ADR-022](https://github.com/twistingmercury/milhouse/blob/develop/docs/design/02_architectural_decisions.md#adr-022-alr-has-evolved-beyond-gralph)).
 
 Everything a user needs lives in the [wiki](https://github.com/twistingmercury/milhouse/wiki):
 
@@ -41,7 +63,7 @@ Everything a user needs lives in the [wiki](https://github.com/twistingmercury/m
 | Look up a flag, an exit code, a refusal    | [Command-line reference](https://github.com/twistingmercury/milhouse/wiki/Command-line-reference)           |
 | Recover from a failed task                 | [When a task fails](https://github.com/twistingmercury/milhouse/wiki/When-a-task-fails)                     |
 
-[CHANGELOG.md](CHANGELOG.md) records every release and every break.
+[CHANGELOG.md](https://github.com/twistingmercury/milhouse/blob/develop/CHANGELOG.md) records every release and every break.
 
 ## How it works
 
@@ -52,9 +74,9 @@ its own `actions` and then the file's `shared.after_task` actions run, and the t
 counts as done only if every action exits zero. The file is saved after every task, and
 the first failed task stops the run. After the last task, `shared.after_run` runs once.
 
-Full design: [docs/design/00_overview.md](docs/design/00_overview.md). Decisions are
-recorded as ADRs in [docs/design/02_architectural_decisions.md](docs/design/02_architectural_decisions.md),
-and each build plan is in [docs/plans/](docs/plans/).
+Full design: [docs/design/00_overview.md](https://github.com/twistingmercury/milhouse/blob/develop/docs/design/00_overview.md). Decisions are
+recorded as ADRs in [docs/design/02_architectural_decisions.md](https://github.com/twistingmercury/milhouse/blob/develop/docs/design/02_architectural_decisions.md),
+and each build plan is in [docs/plans/](https://github.com/twistingmercury/milhouse/tree/develop/docs/plans/).
 
 ## Key Considerations
 

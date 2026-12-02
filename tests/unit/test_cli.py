@@ -155,13 +155,15 @@ def test_resolve_dir_names_the_folders_task_file(folder: Path) -> None:
     assert cli.resolve_dir(str(folder)) == str(folder / "tasks.yaml")
 
 
-def test_version_prints_one_line(capsys: pytest.CaptureFixture[str]) -> None:
+def test_version_prints_the_version_then_the_quote(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     assert cli.main(["--version"]) == 0
 
     out = capsys.readouterr().out
-    assert out.startswith("milhouse version: ")
-    assert out.count("\n") == 1
-    assert re.fullmatch(r"milhouse version: \S+ [a-z]+/\S+\n", out)
+    assert re.fullmatch(
+        r"milhouse version: \S+ [a-z]+/\S+\n“Everything's coming up Milhouse!”\n", out
+    )
 
 
 @pytest.mark.parametrize(
