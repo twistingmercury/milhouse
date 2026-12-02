@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Releases are published to PyPI now. A version tag builds the wheel, waits
+  for the owner's approval, and uploads it, so `uv tool install milhouse` and
+  `uv tool upgrade milhouse` are how you install and update. A release
+  candidate tag such as `v0.6.1rc1` goes to TestPyPI instead. The wheel is
+  also attached to a GitHub release for the tag.
+- A `LICENSE` file (MIT) and the package metadata PyPI shows: the
+  description, the author, keywords, classifiers, and links to the
+  repository, the wiki, and this changelog.
+
 ### Changed
 
 - The bundled `milhouse-task-file` skill now saves a task file as
