@@ -14,11 +14,31 @@
 
 ## Table of Contents
 
+- [Install](#install)
 - [Usage](#usage)
 - [How it works](#how-it-works)
 - [Key Considerations](#key-considerations)
 - [Development Considerations](#development-considerations)
 - [Versioning](#versioning)
+
+## Install
+
+You need [uv](https://docs.astral.sh/uv/) and the `claude` CLI on your PATH.
+
+```sh
+uv tool install milhouse
+```
+
+To update later:
+
+```sh
+uv tool upgrade milhouse
+```
+
+Each release is also on the [releases page](https://github.com/twistingmercury/milhouse/releases)
+as a wheel, and the wiki's [Install](https://github.com/twistingmercury/milhouse/wiki/Install)
+page has the details. To build from source instead, see
+[Contributing](https://github.com/twistingmercury/milhouse/wiki/Contributing).
 
 ## Usage
 
