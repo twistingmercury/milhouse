@@ -10,6 +10,7 @@ from helpers import chmodded
 
 from milhouse.config import (
     Config,
+    ReviewSettings,
     SandboxDefault,
     config_dir,
     config_folder_exists,
@@ -17,6 +18,7 @@ from milhouse.config import (
     default_file_names,
     load,
     parse,
+    review_settings,
 )
 from milhouse.errors import (
     CONFIG_SETUP_MISSING,
@@ -764,3 +766,31 @@ def test_an_unreadable_prompt_file_is_refused_at_startup(tmp_path: Path) -> None
     assert "config.yaml" in message
     assert "defaults.prompts.task_review.prompt" in message
     assert str(prompt) in message
+
+
+def test_review_settings_reads_both_prompt_files(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    text = replace("max_task_review_rounds: 1", "max_task_review_rounds: 3")
+    config = parse(text, folder)
+
+    settings = review_settings(config)
+
+    assert settings == ReviewSettings(
+        review_prompt="review", remediation_prompt="fix", max_rounds=3
+    )
+
+
+@pytest.mark.parametrize("name", ["task_review.md", "task_remediation.md"])
+def test_review_settings_names_an_unreadable_prompt(tmp_path: Path, name: str) -> None:
+    folder = make_folder(tmp_path)
+    config = parse(DOCUMENTED, folder)
+    prompt = folder / "prompts" / name
+    # A link to itself cannot be opened, even by root, who ignores file modes.
+    prompt.unlink()
+    prompt.symlink_to(prompt)
+
+    with pytest.raises(RefusedError) as caught:
+        review_settings(config)
+
+    assert caught.value.reason == INVALID_CONFIG
+    assert str(prompt) in str(caught.value)

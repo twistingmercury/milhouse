@@ -55,6 +55,15 @@ class Config:
     task_remediation_prompt: str
 
 
+@dataclass(frozen=True)
+class ReviewSettings:
+    """What a task review needs from the config: both prompt texts and the round cap."""
+
+    review_prompt: str
+    remediation_prompt: str
+    max_rounds: int
+
+
 def config_dir(home: Path | None = None) -> Path:
     """Name the one folder milhouse keeps its config in, so every caller agrees where it is."""
     if home is None:
@@ -143,6 +152,25 @@ def load(home: Path | None = None, dry_run: bool = False) -> Config:
     folder = config_dir(home)
     _refuse_unless_folder_exists(folder)
     return _read_folder(folder, dry_run)
+
+
+def review_settings(config: Config) -> ReviewSettings:
+    """Read both prompt files, so an unreadable one fails at startup, not hours into a run."""
+    return ReviewSettings(
+        review_prompt=_read_prompt(config.task_review_prompt),
+        remediation_prompt=_read_prompt(config.task_remediation_prompt),
+        max_rounds=config.task_review_max_rounds,
+    )
+
+
+def _read_prompt(prompt_path: str) -> str:
+    """Return a prompt file's text, refusing one that cannot be read, naming the file."""
+    try:
+        return Path(prompt_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise RefusedError(
+            INVALID_CONFIG, f"{prompt_path} cannot be read: {error}"
+        ) from error
 
 
 def create_folder(home: Path | None = None) -> None:
