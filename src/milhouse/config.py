@@ -36,6 +36,16 @@ _PROMPTS_KEYS = ("task_review", "task_remediation")
 _TASK_REVIEW_KEYS = ("prompt", "max_task_review_rounds")
 _TASK_REMEDIATION_KEYS = ("prompt",)
 
+# The marker every review and remediation prompt needs, where the findings file's path goes.
+_FINDINGS_MARKER = "{findings_file}"
+
+# The exact placeholders v0.6.0 and v0.6.1 shipped. A prompt file equal to one of
+# them was never edited, so a real run replaces it with the current shipped copy.
+_OLD_REVIEW_PLACEHOLDER = (
+    "The task review plan replaces this placeholder with the real task review prompt.\n"
+)
+_OLD_REMEDIATION_PLACEHOLDER = "The task review plan replaces this placeholder with the real task remediation prompt.\n"
+
 
 @dataclass(frozen=True)
 class SandboxDefault:
@@ -154,12 +164,88 @@ def load(home: Path | None = None, dry_run: bool = False) -> Config:
     return _read_folder(folder, dry_run)
 
 
-def review_settings(config: Config) -> ReviewSettings:
-    """Read both prompt files, so an unreadable one fails at startup, not hours into a run."""
+def review_settings(config: Config, dry_run: bool = False) -> ReviewSettings:
+    """Read both prompt files, so a bad one fails at startup, not hours into a run.
+
+    A prompt with no {findings_file} marker is refused, naming the file. A dry
+    run accepts a v0.6.x placeholder, since a real run would replace it first.
+    """
+    review_prompt = _read_prompt(config.task_review_prompt)
+    remediation_prompt = _read_prompt(config.task_remediation_prompt)
+    _refuse_without_marker(
+        config.task_review_prompt, review_prompt, _OLD_REVIEW_PLACEHOLDER, dry_run
+    )
+    _refuse_without_marker(
+        config.task_remediation_prompt,
+        remediation_prompt,
+        _OLD_REMEDIATION_PLACEHOLDER,
+        dry_run,
+    )
     return ReviewSettings(
-        review_prompt=_read_prompt(config.task_review_prompt),
-        remediation_prompt=_read_prompt(config.task_remediation_prompt),
+        review_prompt=review_prompt,
+        remediation_prompt=remediation_prompt,
         max_rounds=config.task_review_max_rounds,
+    )
+
+
+def refresh_placeholder_prompts(config: Config) -> list[Path]:
+    """Replace each prompt file that is still a v0.6.x placeholder; return the paths replaced.
+
+    A file that differs from the placeholder by even one byte was edited by
+    the user and is left alone.
+    """
+    replaced: list[Path] = []
+    pairs = (
+        (config.task_review_prompt, _OLD_REVIEW_PLACEHOLDER, "task_review.md"),
+        (
+            config.task_remediation_prompt,
+            _OLD_REMEDIATION_PLACEHOLDER,
+            "task_remediation.md",
+        ),
+    )
+    for prompt_path, placeholder, shipped_name in pairs:
+        path = Path(prompt_path)
+        if _is_placeholder(path, placeholder):
+            _replace_with_shipped(path, shipped_name)
+            replaced.append(path)
+
+    return replaced
+
+
+def _is_placeholder(path: Path, placeholder: str) -> bool:
+    """True when the file's bytes are exactly the placeholder; an unreadable file is not."""
+    try:
+        return path.read_bytes() == placeholder.encode("utf-8")
+    except OSError:
+        return False
+
+
+def _replace_with_shipped(path: Path, shipped_name: str) -> None:
+    """Write the shipped prompt over the file in one step, so a stop never leaves half of it."""
+    shipped = files("milhouse") / "defaults" / "prompts" / shipped_name
+    staging = path.with_name(f".{path.name}.milhouse-new")
+    try:
+        staging.write_bytes(shipped.read_bytes())
+        staging.replace(path)
+    except OSError as error:
+        staging.unlink(missing_ok=True)
+        raise RefusedError(
+            CONFIG_UNWRITABLE, f"cannot replace {path}: {error.strerror or error}"
+        ) from error
+
+
+def _refuse_without_marker(
+    prompt_path: str, text: str, placeholder: str, dry_run: bool
+) -> None:
+    """Refuse a prompt with no {findings_file} marker, unless a dry run sees a placeholder."""
+    if _FINDINGS_MARKER in text:
+        return
+
+    if dry_run and text == placeholder:
+        return
+
+    raise RefusedError(
+        INVALID_CONFIG, f"{prompt_path} has no {_FINDINGS_MARKER} marker"
     )
 
 
