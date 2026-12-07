@@ -74,6 +74,10 @@ its own `actions` and then the file's `shared.after_task` actions run, and the t
 counts as done only if every action exits zero. The file is saved after every task, and
 the first failed task stops the run. After the last task, `shared.after_run` runs once.
 
+A task that opts in with `task_review` gets a review, then a remediation of what the review
+found, and a final review when the rounds run out. Findings still open at the end become
+GitHub issues.
+
 Full design: [docs/design/00_overview.md](https://github.com/twistingmercury/milhouse/blob/develop/docs/design/00_overview.md). Decisions are
 recorded as ADRs in [docs/design/02_architectural_decisions.md](https://github.com/twistingmercury/milhouse/blob/develop/docs/design/02_architectural_decisions.md),
 and each build plan is in [docs/plans/](https://github.com/twistingmercury/milhouse/tree/develop/docs/plans/).
@@ -81,9 +85,10 @@ and each build plan is in [docs/plans/](https://github.com/twistingmercury/milho
 ## Key Considerations
 
 - Supported platforms are Linux and macOS only.
-- No automatic retries: at most one attempt per task per run. The one exception
-  is a session that exits 0 without a result line: milhouse resumes it once and asks
-  for only that line.
+- No automatic retries: at most one attempt per task per run. An opted-in task gets
+  more than one session, since its review and remediation each run in their own. The one
+  other exception is a session that exits 0 without a result line: milhouse resumes it
+  once and asks for only that line.
 - The first run on a machine needs a one-time setup: `milhouse` asks before creating
   `~/.local/milhouse` (its `config.yaml` and prompt files) and then stops. Without a
   terminal, or with `--dry-run`, it refuses with `config-setup-missing` and creates

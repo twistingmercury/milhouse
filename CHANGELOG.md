@@ -11,8 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A task can opt in to a review with `task_review` in `tasks.yaml`. After the
   task's session and actions pass, milhouse reviews the work, remediates the
-  findings that need a change, and repeats up to the round cap, then runs a
-  final review and files a GitHub issue for each finding still open.
+  findings that need a change, and repeats up to the round cap. The final
+  review runs only when the rounds run out with findings still open. Then
+  milhouse files a GitHub issue for each finding still open. `shared.max_task_review_rounds`
+  sets the cap.
+- A stale v0.6.x placeholder prompt in `~/.local/milhouse/prompts` is replaced
+  on the next real run. A prompt you edited is never touched.
 
 ## [0.6.1] - 2026-12-02
 
