@@ -31,10 +31,12 @@ _STATES = (PENDING, COMPLETED, FAILED)
 _DURATION_HINT = "must be a duration string such as 90s or 10m"
 _MAX_ID = 32767
 _ID_ERROR = f"id: must be a positive integer no greater than {_MAX_ID}"
+_ROUNDS_ERROR = "shared.max_task_review_rounds: must be a whole number of at least 1"
 
 _TAG = "tag:yaml.org,2002:"
 _STR = _TAG + "str"
 _INT = _TAG + "int"
+_BOOL = _TAG + "bool"
 
 # Any other tag, explicit or custom, is rejected before anything is read. The
 # merge tag is left out on purpose: a `<<` key would otherwise be dropped
@@ -77,6 +79,7 @@ class Task:
     state: str = PENDING
     error: str = ""
     actions: list[Action] = field(default_factory=list)
+    task_review: bool = False
 
     def text(self) -> str:
         """The task as it is sent to the session."""
@@ -96,6 +99,7 @@ class Shared:
     prompt: str
     after_task: list[Action] | None = None
     after_run: list[Action] | None = None
+    max_task_review_rounds: int | None = None
 
 
 # The stand-in task that output from the `after_run` actions is reported under.
@@ -279,6 +283,7 @@ def _check_shared(node: yaml.Node) -> Shared:
         prompt=prompt.strip(),
         after_task=_optional_actions("after_task", fields),
         after_run=_optional_actions("after_run", fields),
+        max_task_review_rounds=_max_task_review_rounds(fields),
     )
 
 
@@ -306,11 +311,34 @@ def _check_shared_keys(fields: dict[str, yaml.Node]) -> None:
         )
 
     for key in fields:
-        if key not in ("prompt", "after_task", "after_run"):
+        if key not in (
+            "prompt",
+            "after_task",
+            "after_run",
+            "max_task_review_rounds",
+        ):
             raise TaskFileError(
                 f"shared.{key}: unknown key; "
-                "shared has only prompt, after_task, and after_run"
+                "shared has only prompt, after_task, after_run, "
+                "and max_task_review_rounds"
             )
+
+
+def _max_task_review_rounds(fields: dict[str, yaml.Node]) -> int | None:
+    """Read the review round cap; None when the key is absent.
+
+    A boolean is a different YAML tag from an integer, so `true` is refused
+    here and never read as 1.
+    """
+    node = fields.get("max_task_review_rounds")
+    if node is None:
+        return None
+
+    rounds = _int_value(node)
+    if rounds is None or rounds < 1:
+        raise TaskFileError(_ROUNDS_ERROR)
+
+    return rounds
 
 
 def _text_node(label: str, node: yaml.Node | None, *, required: bool = False) -> str:
@@ -438,6 +466,7 @@ def _parse_task(i: int, el: yaml.Node) -> Task:
     _refuse_task_gates(where, fields)
     _refuse_shared_action_keys(where, fields)
     actions = _task_actions(where, fields)
+    task_review = _task_review(where, fields)
     _check_task_keys(where, fields)
     return Task(
         id=task_id,
@@ -446,6 +475,7 @@ def _parse_task(i: int, el: yaml.Node) -> Task:
         state=state or PENDING,
         error=error,
         actions=actions,
+        task_review=task_review,
     )
 
 
@@ -542,6 +572,18 @@ def _task_actions(where: str, fields: dict[str, yaml.Node]) -> list[Action]:
     return _check_actions(f"{where}: actions", node)
 
 
+def _task_review(where: str, fields: dict[str, yaml.Node]) -> bool:
+    """Read the review opt-in; an absent key means no review."""
+    node = fields.get("task_review")
+    if node is None:
+        return False
+
+    if not isinstance(node, yaml.ScalarNode) or node.tag != _BOOL:
+        raise TaskFileError(f"{where}: task_review: must be true or false")
+
+    return yaml.SafeLoader("").construct_yaml_bool(node)
+
+
 def _check_task_keys(where: str, fields: dict[str, yaml.Node]) -> None:
     """Refuse a key a task does not have.
 
@@ -549,10 +591,19 @@ def _check_task_keys(where: str, fields: dict[str, yaml.Node]) -> None:
     `actions:`) and the next save would erase the evidence.
     """
     for key in fields:
-        if key not in ("id", "name", "prompt", "state", "error", "actions"):
+        if key not in (
+            "id",
+            "name",
+            "prompt",
+            "state",
+            "error",
+            "actions",
+            "task_review",
+        ):
             raise TaskFileError(
                 f"{where}: {key}: unknown key; "
-                "a task has only id, name, prompt, state, error, and actions"
+                "a task has only id, name, prompt, state, error, actions, "
+                "and task_review"
             )
 
 
@@ -665,6 +716,9 @@ def _document(task_list: TaskList) -> dict[str, object]:
         if actions is not None:
             shared[key] = [_action_entry(action) for action in actions]
 
+    if task_list.shared.max_task_review_rounds is not None:
+        shared["max_task_review_rounds"] = task_list.shared.max_task_review_rounds
+
     return {
         "shared": shared,
         "tasks": [_task_entry(task) for task in task_list.tasks],
@@ -679,12 +733,16 @@ def _action_entry(action: Action) -> dict[str, str]:
     return entry
 
 
-def _task_entry(task: Task) -> dict[str, int | str | list[dict[str, str]]]:
-    entry: dict[str, int | str | list[dict[str, str]]] = {
+def _task_entry(task: Task) -> dict[str, int | str | bool | list[dict[str, str]]]:
+    entry: dict[str, int | str | bool | list[dict[str, str]]] = {
         "id": task.id,
         "name": task.name,
         "prompt": task.prompt,
     }
+    # Only true is written: false is the same as the key being absent.
+    if task.task_review:
+        entry["task_review"] = True
+
     # An empty list is not written: a task's actions have no undecided state
     # to record, unlike the shared lists (ADR-029).
     if task.actions:

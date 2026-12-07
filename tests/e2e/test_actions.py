@@ -441,7 +441,7 @@ def test_actions_an_unknown_task_key_is_refused(
 
     assert res.code == 3, res
     assert (
-        "tasks[0] (id 1): action: unknown key; a task has only id, name, prompt, state, error, and actions"
+        "tasks[0] (id 1): action: unknown key; a task has only id, name, prompt, state, error, actions, and task_review"
         in res.err
     )
 
