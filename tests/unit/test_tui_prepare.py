@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from helpers import block_saving, write_file
 
+from milhouse.config import ReviewSettings
 from milhouse.engine.sandbox import sandbox_args
 from milhouse.engine.stop import Stop
 from milhouse.errors import (
@@ -360,3 +361,46 @@ async def test_prepare_writes_nothing_for_a_file_answer(work_dir: Path) -> None:
     prepared.close()
 
     assert sandbox.read_bytes() == b'{"sandbox": {"enabled": true}}'
+
+
+OPTED_IN_TASKS = """shared:
+  prompt: do it
+tasks:
+  - id: 1
+    name: First
+    prompt: p
+    task_review: true
+"""
+
+
+async def test_opted_in_task_forces_logging_on(work_dir: Path) -> None:
+    settings = _settings(work_dir, logging=False)
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+
+    prepared = await prepare(settings)
+
+    assert prepared.log is not None
+    assert prepared.options.run_folder == str(prepared.log.path)
+    prepared.close()
+
+
+async def test_logging_stays_off_without_an_opted_in_task(work_dir: Path) -> None:
+    settings = _settings(work_dir, logging=False)
+
+    prepared = await prepare(settings)
+
+    assert prepared.log is None
+    assert prepared.options.run_folder == ""
+    prepared.close()
+
+
+async def test_prepare_carries_the_review_settings(work_dir: Path) -> None:
+    review = ReviewSettings(
+        review_prompt="review", remediation_prompt="remediate", max_rounds=2
+    )
+    settings = _settings(work_dir, review=review)
+
+    prepared = await prepare(settings)
+
+    assert prepared.options.review is review
+    prepared.close()

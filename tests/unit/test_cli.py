@@ -27,7 +27,7 @@ from helpers import (
 )
 
 from milhouse import cli
-from milhouse.config import SandboxDefault
+from milhouse.config import ReviewSettings, SandboxDefault
 from milhouse.engine.sandbox import sandbox_args
 from milhouse.engine.stop import Stop
 from milhouse.errors import MilhouseError, RefusedError, RunCancelledError, UsageError
@@ -544,6 +544,7 @@ def _capture_start(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
         reset_failed: bool,
         sandbox_settings: str = "",
         stop: Stop | None = None,
+        review: ReviewSettings | None = None,
     ) -> None:
         sessions.append(session)
 

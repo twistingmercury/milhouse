@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any
 
 from milhouse.config import (
+    ReviewSettings,
     SandboxDefault,
     config_dir,
     config_folder_exists,
     create_folder,
     load,
     paths_to_create,
+    review_settings,
 )
 from milhouse.engine.sandbox import bypass_args, sandbox_args, settings_args
 from milhouse.engine.stop import Stop
@@ -195,11 +197,12 @@ class Answer:
 
 @dataclass(frozen=True)
 class _Startup:
-    """What the startup checks resolved for a run that goes on: the tasks file, the permission answer, and the session's flags."""
+    """What the startup checks resolved for a run that goes on: the tasks file, the permission answer, the session's flags, and the review settings."""
 
     tasks_file: str
     answer: Answer
     session: list[str]
+    review: ReviewSettings | None
 
 
 def _startup_checks(
@@ -231,8 +234,10 @@ def _startup_checks(
 
         check_reset_flag(args.reset_failed, args.dry_run, args.validate)
         check_strict_flag(args.strict, args.dry_run)
+        # A dry run starts no session, so it reads no prompt; a real run fails here on an unreadable one.
+        review = None if args.dry_run else review_settings(config)
         if wants_tui(args):
-            return _open_view(args, tasks_file, answer)
+            return _open_view(args, tasks_file, answer, review)
 
         if not tasks_file:
             _report_missing_dir(parser)
@@ -243,7 +248,7 @@ def _startup_checks(
         print(f"error: {exc}", file=sys.stderr)
         return exc.exit_code
 
-    return _Startup(tasks_file, answer, session)
+    return _Startup(tasks_file, answer, session, review)
 
 
 def _handle_missing_config_folder(dry_run: bool) -> int:
@@ -493,7 +498,12 @@ def wants_tui(args: argparse.Namespace) -> bool:
     return _terminal_attached()
 
 
-def _open_view(args: argparse.Namespace, tasks_file: str, answer: Answer) -> int:
+def _open_view(
+    args: argparse.Namespace,
+    tasks_file: str,
+    answer: Answer,
+    review: ReviewSettings | None,
+) -> int:
     """Open the full-screen view with what the flags already answer."""
     # Validates a given settings file; no run starts here.
     session_args(answer, dry_run=True)
@@ -505,6 +515,7 @@ def _open_view(args: argparse.Namespace, tasks_file: str, answer: Answer) -> int
         permissions=_permissions(sandbox_file, args.yolo),
         action_timeout=args.action_timeout or "",
         reset_failed=args.reset_failed,
+        review=review,
     )
     return run_app(settings)
 
@@ -597,6 +608,7 @@ def _route(args: argparse.Namespace, started: _Startup) -> int:
             args.reset_failed,
             sandbox_settings=answer.sandbox_file,
             stop=stop,
+            review=started.review,
         ),
         stop,
     )

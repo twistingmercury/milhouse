@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
+from milhouse.config import ReviewSettings
 from milhouse.engine.frontend import FrontEnd, SessionResult
 from milhouse.engine.actions import action_env, run_actions
 from milhouse.engine.result import (
@@ -73,6 +74,12 @@ class RunOptions:
 
     stop: Stop = field(default_factory=Stop)
     """Which signal stopped the run; the caller that handles signals fills it in."""
+
+    review: ReviewSettings | None = None
+    """The prompts and round cap an opted-in task's review uses; None for a caller that runs no review."""
+
+    run_folder: str = ""
+    """The run's own log folder, where the findings files go; empty when the run has none."""
 
 
 def read_tasks(path: str) -> TaskList:

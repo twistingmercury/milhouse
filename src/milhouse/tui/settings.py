@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from milhouse.config import ReviewSettings
 from milhouse.engine.sandbox import bypass_args, sandbox_args
 from milhouse.tasks import Action
 
@@ -37,6 +38,9 @@ class RunSettings:
 
     after_run: list[Action] | None = None
     """The run's own actions edited in the view; None when they were not touched."""
+
+    review: ReviewSettings | None = None
+    """What an opted-in task's review needs from the config, read at startup."""
 
     def missing(self) -> str | None:
         """Say what stops a run from starting, or None when nothing does."""
