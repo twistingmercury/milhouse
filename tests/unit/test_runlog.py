@@ -297,9 +297,12 @@ def test_issue_filed_writes_the_url(opened: tuple[RunLog, Path]) -> None:
     task = Task(id=1, name="First", prompt="p1")
     finding = Finding(file="a.py", line=7, rule="never-nester", why="too deep")
 
+    record(log, TaskStarted(task), TaskFinished(task, None, 0.0))
+    before = len(ledger_lines(path))
+
     record(log, IssueFiled(task, finding, "https://example.test/issues/9", None))
 
-    assert ledger_lines(path)[1:] == [
+    assert ledger_lines(path)[before:] == [
         "{" + STAMP + ',"event":"issue_filed","task":1,"file":"a.py","line":7,'
         '"rule":"never-nester","url":"https://example.test/issues/9"}'
     ]
@@ -310,9 +313,12 @@ def test_issue_filed_writes_the_error(opened: tuple[RunLog, Path]) -> None:
     task = Task(id=1, name="First", prompt="p1")
     finding = Finding(file="a.py", line=7, rule="never-nester", why="too deep")
 
+    record(log, TaskStarted(task), TaskFinished(task, None, 0.0))
+    before = len(ledger_lines(path))
+
     record(log, IssueFiled(task, finding, None, "gh failed"))
 
-    assert ledger_lines(path)[1:] == [
+    assert ledger_lines(path)[before:] == [
         "{" + STAMP + ',"event":"issue_filed","task":1,"file":"a.py","line":7,'
         '"rule":"never-nester","error":"gh failed"}'
     ]
@@ -322,11 +328,66 @@ def test_issues_skipped_is_written_to_the_ledger(opened: tuple[RunLog, Path]) ->
     log, path = opened
     task = Task(id=1, name="First", prompt="p1")
 
+    record(log, TaskStarted(task), TaskFinished(task, None, 0.0))
+    before = len(ledger_lines(path))
+
     record(log, IssuesSkipped(task, "gh is not signed in"))
 
-    assert ledger_lines(path)[1:] == [
+    assert ledger_lines(path)[before:] == [
         "{" + STAMP + ',"event":"issues_skipped","task":1,'
         '"reason":"gh is not signed in"}'
+    ]
+
+
+def test_issue_filed_url_reaches_the_task_log(opened: tuple[RunLog, Path]) -> None:
+    log, path = opened
+    task = Task(id=1, name="First", prompt="p1")
+    finding = Finding(file="a.py", line=7, rule="never-nester", why="too deep")
+
+    record(
+        log,
+        TaskStarted(task),
+        TaskFinished(task, None, 0.0),
+        IssueFiled(task, finding, "https://example.test/issues/9", None),
+    )
+
+    assert read_lines(path / "task-1.log") == [
+        "14:02:11 issue filed: https://example.test/issues/9"
+    ]
+
+
+def test_issue_not_filed_error_reaches_the_task_log(
+    opened: tuple[RunLog, Path],
+) -> None:
+    log, path = opened
+    task = Task(id=1, name="First", prompt="p1")
+    finding = Finding(file="a.py", line=7, rule="never-nester", why="too deep")
+
+    record(
+        log,
+        TaskStarted(task),
+        TaskFinished(task, None, 0.0),
+        IssueFiled(task, finding, None, "gh failed"),
+    )
+
+    assert read_lines(path / "task-1.log") == ["14:02:11 issue not filed: gh failed"]
+
+
+def test_issues_skipped_reason_reaches_the_task_log(
+    opened: tuple[RunLog, Path],
+) -> None:
+    log, path = opened
+    task = Task(id=1, name="First", prompt="p1")
+
+    record(
+        log,
+        TaskStarted(task),
+        TaskFinished(task, None, 0.0),
+        IssuesSkipped(task, "gh is not signed in"),
+    )
+
+    assert read_lines(path / "task-1.log") == [
+        "14:02:11 issues skipped: gh is not signed in"
     ]
 
 

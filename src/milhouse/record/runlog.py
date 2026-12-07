@@ -272,11 +272,17 @@ class RunLog:
             fields["error"] = event.error
 
         self._write_ledger("issue_filed", fields)
+        if event.url:
+            self._activity(Activity(event.task, f"issue filed: {event.url}"))
+            return
+
+        self._activity(Activity(event.task, f"issue not filed: {event.error}"))
 
     def _issues_skipped(self, event: IssuesSkipped) -> None:
         self._write_ledger(
             "issues_skipped", {"task": event.task.id, "reason": event.reason}
         )
+        self._activity(Activity(event.task, f"issues skipped: {event.reason}"))
 
     def _step_finished(self, ledger_event: str, task: Task, seconds: float) -> None:
         fields: dict[str, Any] = {"task": task.id, "state": task.state}
