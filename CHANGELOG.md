@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A task can opt in to a review with `task_review` in `tasks.yaml`. After the
+  task's session and actions pass, milhouse reviews the work, remediates the
+  findings that need a change, and repeats up to the round cap, then runs a
+  final review and files a GitHub issue for each finding still open.
+
 ## [0.6.1] - 2026-12-02
 
 ### Added
