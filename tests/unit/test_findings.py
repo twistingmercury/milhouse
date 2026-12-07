@@ -1,8 +1,9 @@
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
 
-from milhouse.engine.findings import Finding, read_findings
+from milhouse.engine.findings import Finding, fill_findings_path, read_findings
 from milhouse.errors import FindingsFileError, RunError
 
 _VALID_ENTRY = "- {file: a.py, line: 3, rule: Never-nester, why: nests four deep}\n"
@@ -82,3 +83,50 @@ def test_a_valid_entry_before_a_bad_one_does_not_rescue_the_file(
 
     with pytest.raises(FindingsFileError):
         read_findings(path)
+
+
+def _shipped_prompt(name: str) -> str:
+    return (files("milhouse") / "defaults" / "prompts" / name).read_text(
+        encoding="utf-8"
+    )
+
+
+PROMPT_NAMES = ["task_review.md", "task_remediation.md"]
+
+
+@pytest.mark.parametrize("name", PROMPT_NAMES)
+def test_shipped_prompts_are_not_placeholders(name: str) -> None:
+    text = _shipped_prompt(name)
+
+    assert "plan replaces this placeholder" not in text
+    # The tool never assumes a build script exists in the project it runs on.
+    assert "build.sh" not in text
+
+
+@pytest.mark.parametrize("name", PROMPT_NAMES)
+def test_both_prompts_name_the_findings_file(name: str) -> None:
+    assert "{findings_file}" in _shipped_prompt(name)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["assume", "reproduce", "code-shape", "obvious", "do not change", "git"],
+)
+def test_review_prompt_carries_the_required_instructions(phrase: str) -> None:
+    text = _shipped_prompt("task_review.md").lower()
+
+    assert phrase in text
+
+
+def test_remediation_prompt_says_fix_only_the_findings() -> None:
+    assert "only" in _shipped_prompt("task_remediation.md").lower()
+
+
+def test_fill_findings_path_replaces_every_marker() -> None:
+    prompt = "Read {findings_file}, then say {findings_file} is done."
+
+    filled = fill_findings_path(prompt, Path("/logs/findings-1.yaml"))
+
+    assert filled == (
+        "Read /logs/findings-1.yaml, then say /logs/findings-1.yaml is done."
+    )

@@ -42,6 +42,11 @@ def read_findings(path: Path) -> list[Finding]:
     ]
 
 
+def fill_findings_path(prompt: str, findings_path: Path) -> str:
+    """Put the findings file's path where the prompt has its {findings_file} marker."""
+    return prompt.replace("{findings_file}", str(findings_path))
+
+
 def _read_finding(path: Path, position: int, entry: Any) -> Finding:
     where = f"finding {position}"
     if not isinstance(entry, dict):
