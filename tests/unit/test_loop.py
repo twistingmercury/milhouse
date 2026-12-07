@@ -1641,15 +1641,23 @@ async def test_opted_in_task_without_review_settings_fails(
     assert len(fake_claude_records(record)) == 1
 
 
-def _fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Put a gh on PATH that records its first two arguments and succeeds; return the record file."""
+def _fake_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sleep_on_create: bool = False
+) -> Path:
+    """Put a gh on PATH that records its first two arguments and succeeds; return the record file.
+
+    With sleep_on_create, `gh issue create` records itself and then hangs, so a
+    test can stop the run while an issue is being filed.
+    """
     bin_dir = tmp_path / "ghbin"
     bin_dir.mkdir()
     record = tmp_path / "gh-record.log"
     script = bin_dir / "gh"
+    hang = 'if [ "$2" = create ]; then sleep 30; fi\n' if sleep_on_create else ""
     script.write_text(
         "#!/bin/sh\n"
         'printf "%s %s\\n" "$1" "$2" >> "$GH_RECORD"\n'
+        f"{hang}"
         "echo https://github.com/example/repo/issues/1\n",
         encoding="utf-8",
     )
@@ -1702,3 +1710,53 @@ async def test_completed_task_with_no_findings_runs_no_gh(
     await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
 
     assert not gh_record.exists()
+
+
+async def test_stop_during_issue_filing_leaves_the_task_completed(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch, sleep_on_create=True)
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    task_list = _reviewed_task_list()
+    tasks.save_tasks(str(tmp_path / "tasks.yaml"), task_list)
+
+    run = asyncio.ensure_future(_run_reviewed(tmp_path, task_list, _ReviewFrontEnd()))
+    await _wait_until(
+        lambda: gh_record.exists() and "issue create" in gh_record.read_text(),
+        "gh never reached issue create",
+    )
+    error = await cancel_run(run)
+
+    assert str(error) == "task 1: Only: stopped while filing issues"
+    assert _saved_states(tmp_path) == [(COMPLETED, "")]
+
+    # A rerun skips the finished task: no session starts.
+    sessions_before = len(fake_claude_records(record))
+    await _run_reviewed(
+        tmp_path,
+        tasks.parse_tasks((tmp_path / "tasks.yaml").read_text()),
+        PlainFrontEnd(),
+    )
+
+    assert len(fake_claude_records(record)) == sessions_before
+
+
+async def test_failed_after_task_files_no_issues(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    # One round, so the final review leaves the finding open.
+    script_fake_claude(
+        monkeypatch,
+        tmp_path,
+        [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING],
+    )
+    task_list = _reviewed_task_list(after_task=[Action(command="false")])
+
+    with pytest.raises(RunError, match="action"):
+        await _run_reviewed(tmp_path, task_list, _ReviewFrontEnd())
+
+    assert not gh_record.exists()
+    [(state, _)] = _saved_states(tmp_path)
+    assert state == FAILED

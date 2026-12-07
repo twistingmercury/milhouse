@@ -67,6 +67,13 @@ class _Outcome(NamedTuple):
     error: str
 
 
+class _TaskEnd(NamedTuple):
+    """What running a task produced: its outcome and the findings still open."""
+
+    ended: _Outcome
+    open_findings: list[Finding]
+
+
 @dataclass(frozen=True)
 class RunOptions:
     """What a run needs besides the tasks."""
@@ -193,7 +200,7 @@ async def _run_and_save(
     # The front end gets copies, so nothing it keeps changes under it.
     front_end.task_started(replace(task))
     started = time.monotonic()
-    ended = await _run_task(task, task_list, options, front_end)
+    ended, open_findings = await _run_task(task, task_list, options, front_end)
     task.state, task.error = ended.state, ended.error
     failure = (
         None
@@ -202,10 +209,25 @@ async def _run_and_save(
     )
     _save(task, task_list, options.tasks_file, failure)
     front_end.task_finished(replace(task), failure, time.monotonic() - started)
-    if failure is None:
-        return
+    if failure is not None:
+        raise RunError(failure)
 
-    raise RunError(failure)
+    await _file_open_findings(task, open_findings, front_end)
+
+
+async def _file_open_findings(
+    task: Task, open_findings: list[Finding], front_end: FrontEnd
+) -> None:
+    """File the issues only after the task is saved, so a stop here never reruns it.
+
+    A failure to file never changes the task's outcome.
+    """
+    try:
+        await file_issues(replace(task), open_findings, front_end)
+    except asyncio.CancelledError:
+        raise RunCancelledError(
+            f"task {task.id}: {task.name}: stopped while filing issues"
+        ) from None
 
 
 async def _run_task(
@@ -213,11 +235,11 @@ async def _run_task(
     task_list: TaskList,
     options: RunOptions,
     front_end: FrontEnd,
-) -> _Outcome:
+) -> _TaskEnd:
     """Run the task's session, then its own actions and the shared after_task ones.
 
     A task that opted in to a review runs its rounds between the two lists
-    (ADR-030). Returns the state and error to save.
+    (ADR-030). Returns the state and error to save, and the findings still open.
     """
     stdin_text = f"{task_list.shared.prompt}\n\n{task.text()}\n"
     started = time.monotonic()
@@ -232,7 +254,7 @@ async def _run_task(
         replace(task, state=state, error=error), time.monotonic() - started
     )
     if state != COMPLETED:
-        return _Outcome(state, error)
+        return _TaskEnd(_Outcome(state, error), [])
 
     env = action_env(task, options.tasks_file, options.log_dir)
     if task.task_review:
@@ -245,7 +267,7 @@ async def _run_task(
         front_end,
         env,
     )
-    return _Outcome(state, error)
+    return _TaskEnd(_Outcome(state, error), [])
 
 
 async def _run_reviewed_task(
@@ -254,21 +276,22 @@ async def _run_reviewed_task(
     options: RunOptions,
     front_end: FrontEnd,
     env: Mapping[str, str],
-) -> _Outcome:
+) -> _TaskEnd:
     """Run an opted-in task's own actions, its review rounds, then the shared after_task actions.
 
     The shared actions wait for the last review, so what they commit is the
-    reviewed code.
+    reviewed code. The findings still open come back with the outcome and are
+    filed by the caller once the task is saved.
     """
     ended = await _run_own_actions(task, task_list, options, front_end, env)
     if ended.state != COMPLETED:
-        return ended
+        return _TaskEnd(ended, [])
 
     ended, open_findings = await _review_rounds(
         task, task_list, options, front_end, env
     )
     if ended.state != COMPLETED:
-        return ended
+        return _TaskEnd(ended, [])
 
     state, error = await run_actions(
         replace(task),
@@ -278,12 +301,9 @@ async def _run_reviewed_task(
         env,
     )
     if state != COMPLETED:
-        return _Outcome(state, error)
+        return _TaskEnd(_Outcome(state, error), [])
 
-    # Filed only now, so a task that failed anywhere above files nothing; a
-    # failure to file never changes the task's outcome.
-    await file_issues(replace(task), open_findings, front_end)
-    return _Outcome(state, error)
+    return _TaskEnd(_Outcome(state, error), open_findings)
 
 
 async def _run_own_actions(
