@@ -68,6 +68,26 @@ tasks:
       - action: markdownlint README.md
 ```
 
+A task may opt in to a review with `task_review: true` (default `false`), and
+`shared.max_task_review_rounds` (a whole number of at least 1) caps the rounds.
+Opting in costs several sessions for that task: after the session, the task's
+own `actions` run, then a fresh session reviews the work; when it reports
+findings, a remediation session fixes them, the task's own `actions` run again,
+and the review repeats until it finds nothing or the rounds run out. A final
+review runs when the rounds run out with findings open. `shared.after_task`
+waits for the last review, so it runs once. Findings still open at the end
+become GitHub issues. Opt in only the tasks worth that cost, and give them
+`actions` that fail on bad work, because the review is no substitute for them.
+
+```yaml
+tasks:
+  - id: 3
+    name: Add the parser
+    task_review: true
+    prompt: |
+      ...
+```
+
 milhouse sets these environment variables on every action: `MILHOUSE_TASK_FILE` and
 `MILHOUSE_LOG_DIR`, both absolute paths. A task's own actions and the `after_task`
 actions get `MILHOUSE_TASK_ID` and `MILHOUSE_TASK_NAME` as well. Use them in double
@@ -139,12 +159,13 @@ authorized.
 5. Write `tasks.yaml` with two top-level keys, `shared` and `tasks`, and no
    others: milhouse rejects any other top-level key. `shared` is a mapping with a
    required nonblank block-scalar `prompt` (the shared prompt, step 7) and the
-   optional `after_task` and `after_run` lists of actions (see the template and
-   above); any other key in `shared` or in an action is an error.
-   `tasks` is a sequence holding at least one task. Unknown keys inside `shared`
-   are rejected too. Each task has a stable positive integer `id` (at most 32767), a
+   optional `after_task` and `after_run` lists of actions and the optional
+   `max_task_review_rounds` (see the template and above); any other key in
+   `shared` or in an action is an error.
+   `tasks` is a sequence holding at least one task. Each task has a stable positive integer `id` (at most 32767), a
    nonblank `name`, a nonblank block-scalar `prompt`, an optional `actions`
-   list for checks only that task needs (see above), and an optional `state`.
+   list for checks only that task needs (see above), an optional `task_review`
+   (true or false), and an optional `state`.
    IDs are unique and independent of order; milhouse runs tasks in file order.
    Names are unique ignoring case and surrounding whitespace, and each name is
    a single line: a line break, or any other control character except a tab, in
@@ -152,7 +173,8 @@ authorized.
    `pending`, `completed`, or `failed`; leave it empty for new work, which
    milhouse reads as `pending`. The optional `error` field is milhouse-only: never
    write it; preserve it if present when updating an existing file. Any other
-   task key is refused, so the file does not run. Write `after_task` only with
+   task key (only `id`, `name`, `prompt`, `state`, `error`, `actions`, and
+   `task_review` are allowed) is refused, so the file does not run. Write `after_task` only with
    actions the user asked for or confirmed; leave it out when the user wants to
    be asked in the full-screen view, and write `after_task: []` for a decision
    of none.
