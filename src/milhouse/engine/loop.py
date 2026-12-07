@@ -3,7 +3,7 @@
 import asyncio
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
@@ -11,6 +11,7 @@ from typing import NamedTuple
 from milhouse.config import ReviewSettings
 from milhouse.engine.frontend import FrontEnd, SessionResult
 from milhouse.engine.actions import action_env, run_actions
+from milhouse.engine.findings import fill_findings_path, read_findings
 from milhouse.engine.result import (
     RESULT_REQUEST,
     last_result_line,
@@ -24,6 +25,7 @@ from milhouse.errors import (
     AfterRunFailedError,
     MilhouseError,
     FailedTasksError,
+    FindingsFileError,
     RefusedError,
     RunCancelledError,
     RunError,
@@ -36,6 +38,7 @@ from milhouse.tasks import (
     FAILED,
     PENDING,
     RUN_SCOPE,
+    Finding,
     RunResult,
     Task,
     TaskList,
@@ -48,6 +51,12 @@ __all__ = ["FAILED_TASKS_MESSAGE", "RunOptions", "read_tasks", "run"]
 # What a stop that carries no task of its own is recorded as; a stop inside a
 # task says "task N: name: stopped" through RunCancelledError.
 _STOPPED = "stopped"
+
+# A real run always has the settings; only a caller that never meant to run a
+# review leaves them out, and its opted-in task must not pass unreviewed.
+_NO_REVIEW_SETTINGS = (
+    "task_review is on for this task but the run has no review settings"
+)
 
 
 class _Outcome(NamedTuple):
@@ -206,7 +215,8 @@ async def _run_task(
 ) -> _Outcome:
     """Run the task's session, then its own actions and the shared after_task ones.
 
-    Returns the state and error to save.
+    A task that opted in to a review runs its rounds between the two lists
+    (ADR-030). Returns the state and error to save.
     """
     stdin_text = f"{task_list.shared.prompt}\n\n{task.text()}\n"
     started = time.monotonic()
@@ -224,6 +234,9 @@ async def _run_task(
         return _Outcome(state, error)
 
     env = action_env(task, options.tasks_file, options.log_dir)
+    if task.task_review:
+        return await _run_reviewed_task(task, task_list, options, front_end, env)
+
     state, error = await run_actions(
         replace(task),
         task_list.actions_for(task),
@@ -232,6 +245,236 @@ async def _run_task(
         env,
     )
     return _Outcome(state, error)
+
+
+async def _run_reviewed_task(
+    task: Task,
+    task_list: TaskList,
+    options: RunOptions,
+    front_end: FrontEnd,
+    env: Mapping[str, str],
+) -> _Outcome:
+    """Run an opted-in task's own actions, its review rounds, then the shared after_task actions.
+
+    The shared actions wait for the last review, so what they commit is the
+    reviewed code.
+    """
+    ended = await _run_own_actions(task, task_list, options, front_end, env)
+    if ended.state != COMPLETED:
+        return ended
+
+    # The findings left open are returned for whoever files them; completion never waits on them.
+    ended, _ = await _review_rounds(task, task_list, options, front_end, env)
+    if ended.state != COMPLETED:
+        return ended
+
+    state, error = await run_actions(
+        replace(task),
+        task_list.after_task_list(),
+        options.action_timeout,
+        front_end,
+        env,
+    )
+    return _Outcome(state, error)
+
+
+async def _run_own_actions(
+    task: Task,
+    task_list: TaskList,
+    options: RunOptions,
+    front_end: FrontEnd,
+    env: Mapping[str, str],
+) -> _Outcome:
+    state, error = await run_actions(
+        replace(task),
+        task_list.own_actions_for(task),
+        options.action_timeout,
+        front_end,
+        env,
+    )
+    return _Outcome(state, error)
+
+
+async def _review_rounds(
+    task: Task,
+    task_list: TaskList,
+    options: RunOptions,
+    front_end: FrontEnd,
+    env: Mapping[str, str],
+) -> tuple[_Outcome, list[Finding]]:
+    """Review and remediate up to the round cap; a cap spent with findings open gets one last review.
+
+    Returns the state and error to save, and the findings still open. A task
+    that failed has none, because a failed task files no issues.
+    """
+    settings = options.review
+    if settings is None:
+        return _Outcome(FAILED, _NO_REVIEW_SETTINGS), []
+
+    for round_number in range(1, settings.max_rounds + 1):
+        ended, findings = await _review_round(
+            task, task_list, round_number, settings, options, front_end, env
+        )
+        if ended.state != COMPLETED:
+            return ended, []
+
+        # A clean review ends the rounds early, with no remediation after it.
+        if not findings:
+            return ended, []
+
+    # The rounds ran out with findings open, so the last remediation is
+    # reviewed too: what is left is what the code holds now.
+    final_round = settings.max_rounds + 1
+    ended, findings = await _review_step(
+        task,
+        "final review",
+        final_round,
+        settings.review_prompt,
+        _findings_path(options, task, "final"),
+        options,
+        front_end,
+    )
+    return ended, findings
+
+
+async def _review_round(
+    task: Task,
+    task_list: TaskList,
+    round_number: int,
+    settings: ReviewSettings,
+    options: RunOptions,
+    front_end: FrontEnd,
+    env: Mapping[str, str],
+) -> tuple[_Outcome, list[Finding]]:
+    """One review and, when it finds anything, one remediation and the task's own actions again.
+
+    Returns the findings the review made: none for a clean review, and none
+    for a review that failed, which the outcome tells apart.
+    """
+    findings_path = _findings_path(options, task, f"round{round_number}")
+    ended, findings = await _review_step(
+        task,
+        "review",
+        round_number,
+        settings.review_prompt,
+        findings_path,
+        options,
+        front_end,
+    )
+    if ended.state != COMPLETED or not findings:
+        return ended, findings
+
+    ended = await _remediation_step(
+        task,
+        round_number,
+        settings.remediation_prompt,
+        findings_path,
+        len(findings),
+        options,
+        front_end,
+    )
+    if ended.state != COMPLETED:
+        return ended, findings
+
+    ended = await _run_own_actions(task, task_list, options, front_end, env)
+    return ended, findings
+
+
+async def _review_step(
+    task: Task,
+    kind: str,
+    round_number: int,
+    prompt: str,
+    findings_path: Path,
+    options: RunOptions,
+    front_end: FrontEnd,
+) -> tuple[_Outcome, list[Finding]]:
+    """Run one review session, then read the findings file it wrote.
+
+    The session is judged by its result line first: a review that failed fails
+    the task even when its findings file is valid.
+    """
+    started = time.monotonic()
+    ended = await _step_session(task, prompt, findings_path, options, front_end)
+    findings: list[Finding] = []
+    if ended.state == COMPLETED:
+        ended, findings = _read_review_findings(findings_path)
+
+    front_end.review_step_finished(
+        replace(task),
+        kind,
+        round_number,
+        _step_error(ended),
+        len(findings),
+        time.monotonic() - started,
+    )
+    return ended, findings
+
+
+async def _remediation_step(
+    task: Task,
+    round_number: int,
+    prompt: str,
+    findings_path: Path,
+    handed: int,
+    options: RunOptions,
+    front_end: FrontEnd,
+) -> _Outcome:
+    """Run one remediation session; it is given the round's findings file and nothing else from the review."""
+    started = time.monotonic()
+    ended = await _step_session(task, prompt, findings_path, options, front_end)
+    # The count is what the remediation was handed, since it reads no file back.
+    front_end.review_step_finished(
+        replace(task),
+        "remediation",
+        round_number,
+        _step_error(ended),
+        handed,
+        time.monotonic() - started,
+    )
+    return ended
+
+
+async def _step_session(
+    task: Task,
+    prompt: str,
+    findings_path: Path,
+    options: RunOptions,
+    front_end: FrontEnd,
+) -> _Outcome:
+    """Run a review or remediation as a fresh session and judge it by its result line, as a task's is."""
+    stdin_text = f"{fill_findings_path(prompt, findings_path)}\n\n{task.text()}\n"
+    try:
+        result = await _session_result(task, stdin_text, options, front_end)
+    except asyncio.CancelledError:
+        # Nothing is saved, so the next run picks the task up again.
+        raise RunCancelledError(f"task {task.id}: {task.name}: stopped") from None
+
+    state, error = outcome(result.error, last_result_line(result.text))
+    return _Outcome(state, error)
+
+
+def _read_review_findings(findings_path: Path) -> tuple[_Outcome, list[Finding]]:
+    """Read a review's findings file; one that is missing or unusable fails the task with the reason."""
+    try:
+        findings = read_findings(findings_path)
+    except FindingsFileError as exc:
+        return _Outcome(FAILED, str(exc)), []
+
+    return _Outcome(COMPLETED, ""), findings
+
+
+def _findings_path(options: RunOptions, task: Task, name: str) -> Path:
+    """Name the findings file of one review: `round<n>` for a round's, `final` for the last."""
+    return Path(options.run_folder) / f"findings-task{task.id}-{name}.yaml"
+
+
+def _step_error(ended: _Outcome) -> str | None:
+    """The failure text a step reports, none when the step passed."""
+    if ended.state == COMPLETED:
+        return None
+
+    return ended.error
 
 
 async def _session_result(

@@ -50,6 +50,19 @@ interface.
     FAKECLAUDE_BIG_EVENT            stream mode only: byte count; one extra user
                                     event, padded to at least that many bytes,
                                     is written just before the result event
+    FAKECLAUDE_SCRIPT               path to a JSON list of objects, one per call
+                                    in order; call n sets the variables named in
+                                    object n (to their string values) for that
+                                    call only, over the real environment. A call
+                                    past the last object fails. A counter file
+                                    named like the script plus ".calls" keeps
+                                    the count
+    FAKECLAUDE_FINDINGS             text written to the findings file named in
+                                    stdin: the first word that ends in
+                                    "findings-task<id>-<round or final>.yaml".
+                                    A call with this set and no such word in
+                                    stdin fails. Set it in a script step to
+                                    make only that call write a findings file
 
 Stream mode is on only when argv contains "--output-format" followed by
 "stream-json". Stdout is then one JSON event per line instead of the plain
@@ -59,6 +72,7 @@ zero exit, a result event.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -70,6 +84,9 @@ DEFAULT_RESULT = '{"state":"completed","error":""}'
 _BIG_EVENT_PREFIX = '{"type":"user","message":{"content":[{"type":"text","text":"'
 _BIG_EVENT_SUFFIX = '"}]}}'
 
+# A path with no spaces, as a test's folder never has, ending in the findings file's name.
+_FINDINGS_PATH = re.compile(r"\S*findings-task\d+-(?:round\d+|final)\.yaml")
+
 
 def main() -> NoReturn:
     if os.environ.get("FAKECLAUDE_MODE") == "descendant":
@@ -78,6 +95,7 @@ def main() -> NoReturn:
     args = sys.argv[1:]
     stdin = sys.stdin.buffer.read()
     record_call(args, stdin)
+    apply_script_step()
     spawn_descendant()
     ready_file = os.environ.get("FAKECLAUDE_READY_FILE")
     if ready_file:
@@ -87,6 +105,7 @@ def main() -> NoReturn:
     if os.environ.get("FAKECLAUDE_BLOCK") == "1" or (block_on and block_on in stdin):
         block_forever()
 
+    write_findings(stdin)
     code = exit_code(args)
     if stream_mode(args):
         write_stream(args, code)
@@ -98,6 +117,38 @@ def main() -> NoReturn:
     write_stderr_bytes()
     sys.stderr.flush()
     sys.exit(code)
+
+
+def apply_script_step() -> None:
+    """Set this call's variables from its step in FAKECLAUDE_SCRIPT, when there is one."""
+    script_file = os.environ.get("FAKECLAUDE_SCRIPT")
+    if not script_file:
+        return
+
+    steps = json.loads(Path(script_file).read_text(encoding="utf-8"))
+    counter = Path(f"{script_file}.calls")
+    # One byte per call; the file's size before this call's byte is the step's position.
+    with counter.open("ab") as file:
+        file.write(b".")
+
+    position = counter.stat().st_size - 1
+    if position >= len(steps):
+        fail(f"FAKECLAUDE_SCRIPT has no step for call {position + 1}")
+
+    os.environ.update(steps[position])
+
+
+def write_findings(stdin: bytes) -> None:
+    """Write FAKECLAUDE_FINDINGS to the findings file the prompt names, when it is set."""
+    findings = os.environ.get("FAKECLAUDE_FINDINGS")
+    if findings is None:
+        return
+
+    match = _FINDINGS_PATH.search(stdin.decode("utf-8", errors="replace"))
+    if match is None:
+        fail("FAKECLAUDE_FINDINGS is set but stdin names no findings file")
+
+    Path(match.group()).write_text(findings, encoding="utf-8")
 
 
 def write_stderr_bytes() -> None:

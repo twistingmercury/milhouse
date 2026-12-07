@@ -948,6 +948,21 @@ def test_actions_for_a_task_is_its_own_then_the_shared_ones() -> None:
     assert task_list.actions_for(task_list.tasks[1]) == [shared]
 
 
+def test_own_actions_for_a_task_leave_out_the_shared_ones() -> None:
+    own = Action(command="own")
+    shared = Action(command="shared")
+    task_list = TaskList(
+        shared=Shared(prompt="p", after_task=[shared]),
+        tasks=[
+            Task(id=1, name="A", prompt="a", actions=[own]),
+            Task(id=2, name="B", prompt="b"),
+        ],
+    )
+
+    assert task_list.own_actions_for(task_list.tasks[0]) == [own]
+    assert task_list.own_actions_for(task_list.tasks[1]) == []
+
+
 @pytest.mark.parametrize(
     ("snippet", "want"),
     [

@@ -146,6 +146,10 @@ class TaskList:
         """Every action that runs after the task's session: its own first, then the shared ones."""
         return task.actions + self.after_task_list()
 
+    def own_actions_for(self, task: Task) -> list[Action]:
+        """Only the task's own actions, for a task whose shared ones wait until its review is done."""
+        return task.actions
+
 
 def parse_tasks(text: str) -> TaskList:
     """Parse and validate a task file.
