@@ -122,6 +122,14 @@ def test_remediation_prompt_says_fix_only_the_findings() -> None:
     assert "only" in _shipped_prompt("task_remediation.md").lower()
 
 
+def test_remediation_prompt_frames_the_task_text() -> None:
+    text = _shipped_prompt("task_remediation.md")
+
+    last_line = text.strip().splitlines()[-1]
+
+    assert last_line == "## The task's own prompt"
+
+
 def test_fill_findings_path_replaces_every_marker() -> None:
     prompt = "Read {findings_file}, then say {findings_file} is done."
 

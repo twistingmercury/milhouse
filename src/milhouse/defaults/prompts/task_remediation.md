@@ -4,6 +4,8 @@ A review of this work found problems. They are listed in the findings file `{fin
 
 Read that file and fix those findings, and only those findings. Do not change anything else. Do not edit the findings file.
 
+The task's own prompt follows the Finish section, under its own heading. It is context only: fix just the findings, and do not redo the task.
+
 ## Finish
 
 The last non-blank line of your output must be this JSON object, on a single line, with nothing else on that line:
@@ -11,3 +13,5 @@ The last non-blank line of your output must be this JSON object, on a single lin
 {"state": "completed", "error": ""}
 
 If you could not fix the findings, use `"state": "failed"` and a one-line `error`.
+
+## The task's own prompt
