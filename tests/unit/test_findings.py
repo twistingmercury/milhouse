@@ -1,0 +1,84 @@
+from pathlib import Path
+
+import pytest
+
+from milhouse.engine.findings import Finding, read_findings
+from milhouse.errors import FindingsFileError, RunError
+
+_VALID_ENTRY = "- {file: a.py, line: 3, rule: Never-nester, why: nests four deep}\n"
+
+
+def test_a_findings_file_error_is_a_run_error() -> None:
+    assert issubclass(FindingsFileError, RunError)
+
+
+def test_empty_list_is_no_findings(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text("[]\n")
+
+    assert read_findings(path) == []
+
+
+def test_findings_are_read_in_order(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(
+        "- file: b.py\n"
+        "  line: 9\n"
+        "  rule: Comments explain why\n"
+        "  why: the comment says what\n"
+        "- file: a.py\n"
+        "  line: 1\n"
+        "  rule: Fix, do not suppress\n"
+        "  why: it carries a noqa\n"
+    )
+
+    assert read_findings(path) == [
+        Finding("b.py", 9, "Comments explain why", "the comment says what"),
+        Finding("a.py", 1, "Fix, do not suppress", "it carries a noqa"),
+    ]
+
+
+UNUSABLE = {
+    "empty file": "",
+    "invalid yaml": "- {file: a.py\n",
+    "top level is a mapping": "file: a.py\nline: 1\nrule: r\nwhy: w\n",
+    "entry is not a mapping": "- just text\n",
+    "entry missing a field": "- {file: a.py, line: 1, rule: r}\n",
+    "entry with an extra field": (
+        "- {file: a.py, line: 1, rule: r, why: w, severity: high}\n"
+    ),
+    "line is a string": "- {file: a.py, line: '3', rule: r, why: w}\n",
+    "line is a bool": "- {file: a.py, line: true, rule: r, why: w}\n",
+    "file is empty": "- {file: '', line: 1, rule: r, why: w}\n",
+    "file is not a string": "- {file: 7, line: 1, rule: r, why: w}\n",
+}
+
+
+@pytest.mark.parametrize("text", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_unusable_file_raises(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(text)
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+
+
+def test_missing_file_raises(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+
+
+def test_a_valid_entry_before_a_bad_one_does_not_rescue_the_file(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_VALID_ENTRY + "- {file: a.py}\n")
+
+    with pytest.raises(FindingsFileError):
+        read_findings(path)
