@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import os
 import signal
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -1581,3 +1582,66 @@ async def test_opted_in_task_without_review_settings_fails(
         await run_loop(_reviewed_task_list(), tmp_path / "tasks.yaml")
 
     assert len(fake_claude_records(record)) == 1
+
+
+def _fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a gh on PATH that records its first two arguments and succeeds; return the record file."""
+    bin_dir = tmp_path / "ghbin"
+    bin_dir.mkdir()
+    record = tmp_path / "gh-record.log"
+    script = bin_dir / "gh"
+    script.write_text(
+        "#!/bin/sh\n"
+        'printf "%s %s\\n" "$1" "$2" >> "$GH_RECORD"\n'
+        "echo https://github.com/example/repo/issues/1\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GH_RECORD", str(record))
+    return record
+
+
+async def test_failed_task_files_no_issues(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    failing_remediation = {"FAKECLAUDE_OUTPUT": FAILED_LINE}
+    script_fake_claude(
+        monkeypatch,
+        tmp_path,
+        [PLAIN_SESSION, REVIEW_WITH_FINDING, failing_remediation],
+    )
+
+    with pytest.raises(RunError):
+        await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    assert not gh_record.exists()
+
+
+async def test_completed_task_with_open_findings_files_them(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    # One round, so the final review lists the finding again.
+    script_fake_claude(
+        monkeypatch,
+        tmp_path,
+        [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING],
+    )
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    assert gh_record.read_text().splitlines() == ["auth status", "issue create"]
+    assert _saved_states(tmp_path) == [(COMPLETED, "")]
+
+
+async def test_completed_task_with_no_findings_runs_no_gh(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, CLEAN_REVIEW])
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    assert not gh_record.exists()

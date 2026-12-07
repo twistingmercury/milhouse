@@ -12,6 +12,7 @@ from milhouse.config import ReviewSettings
 from milhouse.engine.frontend import FrontEnd, SessionResult
 from milhouse.engine.actions import action_env, run_actions
 from milhouse.engine.findings import fill_findings_path, read_findings
+from milhouse.engine.issues import file_issues
 from milhouse.engine.result import (
     RESULT_REQUEST,
     last_result_line,
@@ -263,8 +264,9 @@ async def _run_reviewed_task(
     if ended.state != COMPLETED:
         return ended
 
-    # The findings left open are returned for whoever files them; completion never waits on them.
-    ended, _ = await _review_rounds(task, task_list, options, front_end, env)
+    ended, open_findings = await _review_rounds(
+        task, task_list, options, front_end, env
+    )
     if ended.state != COMPLETED:
         return ended
 
@@ -275,6 +277,12 @@ async def _run_reviewed_task(
         front_end,
         env,
     )
+    if state != COMPLETED:
+        return _Outcome(state, error)
+
+    # Filed only now, so a task that failed anywhere above files nothing; a
+    # failure to file never changes the task's outcome.
+    await file_issues(replace(task), open_findings, front_end)
     return _Outcome(state, error)
 
 
