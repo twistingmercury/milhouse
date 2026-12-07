@@ -1089,10 +1089,15 @@ def _session_kind(stdin_text: str) -> str:
 
 
 def _reviewed_task_list(
-    own: list[Action] | None = None, after_task: list[Action] | None = None
+    own: list[Action] | None = None,
+    after_task: list[Action] | None = None,
+    shared_cap: int | None = None,
 ) -> TaskList:
     task = Task(id=1, name="Only", prompt="p", task_review=True, actions=own or [])
-    return TaskList(shared=Shared(prompt="shared", after_task=after_task), tasks=[task])
+    shared = Shared(
+        prompt="shared", after_task=after_task, max_task_review_rounds=shared_cap
+    )
+    return TaskList(shared=shared, tasks=[task])
 
 
 def _findings_path(tmp_path: Path, name: str) -> Path:
@@ -1198,6 +1203,58 @@ async def test_session_order_with_one_round(
         "final review",
         "action echo shared",
     ]
+    assert front_end.steps == [
+        ("review", 1, None, 1),
+        ("remediation", 1, None, 1),
+        ("final review", 2, None, 1),
+    ]
+
+
+async def test_shared_cap_overrides_the_config_cap(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [
+        PLAIN_SESSION,
+        REVIEW_WITH_FINDING,
+        PLAIN_SESSION,
+        REVIEW_WITH_FINDING,
+        PLAIN_SESSION,
+        REVIEW_WITH_FINDING,
+    ]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    task_list = _reviewed_task_list(shared_cap=2)
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, task_list, front_end, max_rounds=1)
+
+    assert front_end.events == [
+        "task",
+        "review",
+        "remediation",
+        "review",
+        "remediation",
+        "final review",
+    ]
+    assert front_end.steps == [
+        ("review", 1, None, 1),
+        ("remediation", 1, None, 1),
+        ("review", 2, None, 1),
+        ("remediation", 2, None, 1),
+        ("final review", 3, None, 1),
+    ]
+
+
+async def test_shared_cap_below_the_config_cap(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    task_list = _reviewed_task_list(shared_cap=1)
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, task_list, front_end, max_rounds=3)
+
+    assert front_end.events == ["task", "review", "remediation", "final review"]
     assert front_end.steps == [
         ("review", 1, None, 1),
         ("remediation", 1, None, 1),

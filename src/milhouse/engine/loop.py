@@ -319,7 +319,8 @@ async def _review_rounds(
     if settings is None:
         return _Outcome(FAILED, _NO_REVIEW_SETTINGS), []
 
-    for round_number in range(1, settings.max_rounds + 1):
+    max_rounds = _round_cap(task_list, settings)
+    for round_number in range(1, max_rounds + 1):
         ended, findings = await _review_round(
             task, task_list, round_number, settings, options, front_end, env
         )
@@ -332,7 +333,7 @@ async def _review_rounds(
 
     # The rounds ran out with findings open, so the last remediation is
     # reviewed too: what is left is what the code holds now.
-    final_round = settings.max_rounds + 1
+    final_round = max_rounds + 1
     ended, findings = await _review_step(
         task,
         "final review",
@@ -343,6 +344,18 @@ async def _review_rounds(
         front_end,
     )
     return ended, findings
+
+
+def _round_cap(task_list: TaskList, settings: ReviewSettings) -> int:
+    """The review round cap: the task file's own, else the config's.
+
+    The task file wins so a run's author can set the cap for that run alone.
+    """
+    shared_cap = task_list.shared.max_task_review_rounds
+    if shared_cap is not None:
+        return shared_cap
+
+    return settings.max_rounds
 
 
 async def _review_round(
