@@ -3093,3 +3093,89 @@ def test_a_real_run_still_reads_the_file_on_disk_sandbox_text(
 def _package_sandbox(file_name: str) -> Path:
     """The shipped copy of a sandbox file, as the package holds it."""
     return Path(cli.__file__).parent / "defaults" / "sandboxes" / file_name
+
+
+OLD_REVIEW_PLACEHOLDER = (
+    "The task review plan replaces this placeholder with the real task review prompt.\n"
+)
+
+
+def _prompt_file(home: Path, name: str) -> Path:
+    """The config folder's prompt file of that name."""
+    return home / ".local" / "milhouse" / "prompts" / name
+
+
+def _fake_review_settings(monkeypatch: pytest.MonkeyPatch) -> ReviewSettings:
+    """Make the startup read these settings, so a test can see where they end up."""
+    chosen = ReviewSettings(
+        review_prompt="review {findings_file}",
+        remediation_prompt="remediate {findings_file}",
+        max_rounds=7,
+    )
+    monkeypatch.setattr(cli, "review_settings", lambda config, dry_run=False: chosen)
+    return chosen
+
+
+def test_dry_run_reads_the_prompts(
+    home: Path, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_bytes(b"\xff\xfe not utf-8")
+
+    code = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
+
+    assert code == 3
+    assert f"{prompt} cannot be read" in capsys.readouterr().err
+
+
+def test_real_run_prints_updated_for_a_replaced_prompt(
+    home: Path,
+    folder: Path,
+    sessions: list[list[str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+
+    code = cli.main(["-d", str(folder), "--yolo", "--plain"])
+
+    assert code == 0
+    assert capsys.readouterr().out == f"Updated {prompt}\n"
+    assert "{findings_file}" in prompt.read_text(encoding="utf-8")
+
+
+def test_route_passes_review_settings_to_plain_mode(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = _fake_review_settings(monkeypatch)
+    handed_over: list[ReviewSettings | None] = []
+
+    async def fake_start(
+        tasks_file: str,
+        action_timeout: str,
+        session: list[str],
+        reset_failed: bool,
+        sandbox_settings: str = "",
+        stop: Stop | None = None,
+        review: ReviewSettings | None = None,
+    ) -> None:
+        handed_over.append(review)
+
+    monkeypatch.setattr(cli, "start", fake_start)
+
+    code = cli.main(["-d", str(folder), "--yolo", "--plain"])
+
+    assert code == 0
+    assert handed_over == [chosen]
+
+
+def test_open_view_passes_review_settings_to_the_view(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = _fake_review_settings(monkeypatch)
+    seen = _capture_view(monkeypatch)
+
+    code = cli.main(["-d", str(folder), "--yolo"])
+
+    assert code == 0
+    assert seen[0].review is chosen

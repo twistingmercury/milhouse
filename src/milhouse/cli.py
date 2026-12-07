@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from milhouse.config import (
+    Config,
     ReviewSettings,
     SandboxDefault,
     config_dir,
@@ -19,6 +20,7 @@ from milhouse.config import (
     create_folder,
     load,
     paths_to_create,
+    refresh_placeholder_prompts,
     review_settings,
 )
 from milhouse.engine.sandbox import bypass_args, sandbox_args, settings_args
@@ -224,6 +226,10 @@ def _startup_checks(
         tasks_file = resolve_dir(args.dir)
         _note_ignored_folder_sandbox(args.dir)
         config = load(dry_run=args.dry_run)
+        # A real run replaces a stale placeholder prompt before it reads the prompts; a dry run writes nothing.
+        if not args.dry_run:
+            _refresh_prompts(config)
+
         apply_sandbox_default(args, config.sandbox)
         answer = resolve_permissions(
             args.sandbox_settings, args.yolo, args.sandbox, args.dry_run
@@ -234,8 +240,9 @@ def _startup_checks(
 
         check_reset_flag(args.reset_failed, args.dry_run, args.validate)
         check_strict_flag(args.strict, args.dry_run)
-        # A dry run starts no session, so it reads no prompt; a real run fails here on an unreadable one.
-        review = None if args.dry_run else review_settings(config)
+        # A dry run checks the prompts like a real run, so a bad one shows before the real run; it starts no session, so it drops the settings.
+        checked = review_settings(config, dry_run=args.dry_run)
+        review = None if args.dry_run else checked
         if wants_tui(args):
             return _open_view(args, tasks_file, answer, review)
 
@@ -388,6 +395,12 @@ def _sync_skills() -> None:
 
     for change in report.changes:
         print(f"{change.verb} {change.path}")
+
+
+def _refresh_prompts(config: Config) -> None:
+    """Replace each prompt file that is still a v0.6.x placeholder, saying which."""
+    for path in refresh_placeholder_prompts(config):
+        print(f"Updated {path}")
 
 
 def resolve_dir(dir: str) -> str:
