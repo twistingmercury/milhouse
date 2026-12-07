@@ -71,6 +71,20 @@ class Action:
     timeout: str = ""
 
 
+@dataclass(frozen=True)
+class Finding:
+    """One thing a review found wrong, with the rule it breaks and why.
+
+    It lives here, not beside the findings file's reader, because the run log's
+    events carry it and the record package cannot import the engine.
+    """
+
+    file: str
+    line: int
+    rule: str
+    why: str
+
+
 @dataclass
 class Task:
     id: int

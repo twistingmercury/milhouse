@@ -19,14 +19,25 @@ from milhouse.record.events import (
     Event,
     ActionFinished,
     ActionStarted,
+    IssueFiled,
+    IssuesSkipped,
     ResultRetried,
+    ReviewStepFinished,
     RunDone,
     SessionFinished,
     TaskFinished,
     TaskStarted,
 )
 from milhouse.record.runlog import Info, RunLog, run_dir
-from milhouse.tasks import COMPLETED, FAILED, RUN_SCOPE, Action, RunResult, Task
+from milhouse.tasks import (
+    COMPLETED,
+    FAILED,
+    RUN_SCOPE,
+    Action,
+    Finding,
+    RunResult,
+    Task,
+)
 
 STAMP = '"time":"2026-10-01T14:02:11-04:00"'
 
@@ -251,6 +262,71 @@ def test_result_retry_is_written_to_the_ledger(opened: tuple[RunLog, Path]) -> N
     assert ledger_lines(path)[1:] == [
         "{" + STAMP + ',"event":"result_retry","task":1,'
         '"session_id":"abc","recovered":true}'
+    ]
+
+
+def test_review_step_finished_is_written_to_the_ledger(
+    opened: tuple[RunLog, Path],
+) -> None:
+    log, path = opened
+    task = Task(id=1, name="First", prompt="p1")
+
+    record(log, ReviewStepFinished(task, "review", 2, None, 3, 95.0))
+
+    assert ledger_lines(path)[1:] == [
+        "{" + STAMP + ',"event":"review_step_finished","task":1,'
+        '"kind":"review","round":2,"findings":3,"duration":"1m35s"}'
+    ]
+
+
+def test_review_step_finished_writes_its_error(opened: tuple[RunLog, Path]) -> None:
+    log, path = opened
+    task = Task(id=1, name="First", prompt="p1")
+
+    record(log, ReviewStepFinished(task, "remediation", 1, "session failed", 0, 5.0))
+
+    assert ledger_lines(path)[1:] == [
+        "{" + STAMP + ',"event":"review_step_finished","task":1,'
+        '"kind":"remediation","round":1,"error":"session failed",'
+        '"findings":0,"duration":"5s"}'
+    ]
+
+
+def test_issue_filed_writes_the_url(opened: tuple[RunLog, Path]) -> None:
+    log, path = opened
+    task = Task(id=1, name="First", prompt="p1")
+    finding = Finding(file="a.py", line=7, rule="never-nester", why="too deep")
+
+    record(log, IssueFiled(task, finding, "https://example.test/issues/9", None))
+
+    assert ledger_lines(path)[1:] == [
+        "{" + STAMP + ',"event":"issue_filed","task":1,"file":"a.py","line":7,'
+        '"rule":"never-nester","url":"https://example.test/issues/9"}'
+    ]
+
+
+def test_issue_filed_writes_the_error(opened: tuple[RunLog, Path]) -> None:
+    log, path = opened
+    task = Task(id=1, name="First", prompt="p1")
+    finding = Finding(file="a.py", line=7, rule="never-nester", why="too deep")
+
+    record(log, IssueFiled(task, finding, None, "gh failed"))
+
+    assert ledger_lines(path)[1:] == [
+        "{" + STAMP + ',"event":"issue_filed","task":1,"file":"a.py","line":7,'
+        '"rule":"never-nester","error":"gh failed"}'
+    ]
+
+
+def test_issues_skipped_is_written_to_the_ledger(opened: tuple[RunLog, Path]) -> None:
+    log, path = opened
+    task = Task(id=1, name="First", prompt="p1")
+
+    record(log, IssuesSkipped(task, "gh is not signed in"))
+
+    assert ledger_lines(path)[1:] == [
+        "{" + STAMP + ',"event":"issues_skipped","task":1,'
+        '"reason":"gh is not signed in"}'
     ]
 
 

@@ -19,7 +19,10 @@ from milhouse.record.events import (
     Activity,
     Event,
     ActionFinished,
+    IssueFiled,
+    IssuesSkipped,
     ResultRetried,
+    ReviewStepFinished,
     RunDone,
     SessionFinished,
     TaskFinished,
@@ -143,6 +146,12 @@ class RunLog:
                 self._step_finished("session_finished", event.task, event.seconds)
             case ResultRetried():
                 self._result_retried(event)
+            case ReviewStepFinished():
+                self._review_step_finished(event)
+            case IssueFiled():
+                self._issue_filed(event)
+            case IssuesSkipped():
+                self._issues_skipped(event)
             case ActionFinished():
                 self._action_finished(event)
             case TaskFinished():
@@ -234,6 +243,39 @@ class RunLog:
                 "session_id": event.session_id,
                 "recovered": event.recovered,
             },
+        )
+
+    def _review_step_finished(self, event: ReviewStepFinished) -> None:
+        fields: dict[str, Any] = {
+            "task": event.task.id,
+            "kind": event.kind,
+            "round": event.round,
+        }
+        if event.error:
+            fields["error"] = event.error
+
+        fields["findings"] = event.findings
+        fields["duration"] = format_duration(event.seconds)
+        self._write_ledger("review_step_finished", fields)
+
+    def _issue_filed(self, event: IssueFiled) -> None:
+        fields: dict[str, Any] = {
+            "task": event.task.id,
+            "file": event.finding.file,
+            "line": event.finding.line,
+            "rule": event.finding.rule,
+        }
+        if event.url:
+            fields["url"] = event.url
+
+        if event.error:
+            fields["error"] = event.error
+
+        self._write_ledger("issue_filed", fields)
+
+    def _issues_skipped(self, event: IssuesSkipped) -> None:
+        self._write_ledger(
+            "issues_skipped", {"task": event.task.id, "reason": event.reason}
         )
 
     def _step_finished(self, ledger_event: str, task: Task, seconds: float) -> None:

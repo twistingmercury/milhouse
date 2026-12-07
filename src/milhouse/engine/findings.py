@@ -1,24 +1,14 @@
 """The findings file a review writes and the remediation reads."""
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from milhouse.errors import FindingsFileError
+from milhouse.tasks import Finding
 
 _FIELDS = {"file", "line", "rule", "why"}
-
-
-@dataclass(frozen=True)
-class Finding:
-    """One thing a review found wrong, with the rule it breaks and why."""
-
-    file: str
-    line: int
-    rule: str
-    why: str
 
 
 def read_findings(path: Path) -> list[Finding]:
