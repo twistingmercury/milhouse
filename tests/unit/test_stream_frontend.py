@@ -26,14 +26,17 @@ from milhouse.record.events import (
     Event,
     ActionFinished,
     ActionStarted,
+    IssueFiled,
+    IssuesSkipped,
     ResultRetried,
+    ReviewStepFinished,
     RunDone,
     SessionFinished,
     TaskFinished,
     TaskStarted,
 )
 from milhouse.stream.frontend import StreamFrontEnd
-from milhouse.tasks import COMPLETED, FAILED, Action, Shared, Task, TaskList
+from milhouse.tasks import COMPLETED, FAILED, Action, Finding, Shared, Task, TaskList
 
 pytestmark = pytest.mark.usefixtures("fake_claude")
 
@@ -276,6 +279,34 @@ def test_stream_front_end_reports_a_result_retry() -> None:
     StreamFrontEnd(events.append).result_retried(task, "abc", True)
 
     assert events == [ResultRetried(task, "abc", True)]
+
+
+def test_stream_front_end_reports_a_review_step() -> None:
+    events: list[Event] = []
+    task = Task(id=1, name="First", prompt="p1")
+
+    StreamFrontEnd(events.append).review_step_finished(task, "review", 1, None, 3, 4.0)
+
+    assert events == [ReviewStepFinished(task, "review", 1, None, 3, 4.0)]
+
+
+def test_stream_front_end_reports_a_filed_issue() -> None:
+    events: list[Event] = []
+    task = Task(id=1, name="First", prompt="p1")
+    finding = Finding(file="a.py", line=4, rule="never-nester", why="too deep")
+
+    StreamFrontEnd(events.append).issue_filed(task, finding, "https://x/issues/9", None)
+
+    assert events == [IssueFiled(task, finding, "https://x/issues/9", None)]
+
+
+def test_stream_front_end_reports_skipped_issues() -> None:
+    events: list[Event] = []
+    task = Task(id=1, name="First", prompt="p1")
+
+    StreamFrontEnd(events.append).issues_skipped(task, "gh is not signed in")
+
+    assert events == [IssuesSkipped(task, "gh is not signed in")]
 
 
 async def test_action_output_arrives_as_activity(tmp_path: Path) -> None:

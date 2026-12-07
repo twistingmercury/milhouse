@@ -14,13 +14,16 @@ from milhouse.record.events import (
     Event,
     ActionFinished,
     ActionStarted,
+    IssueFiled,
+    IssuesSkipped,
     ResultRetried,
+    ReviewStepFinished,
     RunDone,
     SessionFinished,
     TaskFinished,
     TaskStarted,
 )
-from milhouse.tasks import Action, RunResult, Task
+from milhouse.tasks import Action, Finding, RunResult, Task
 
 _READ_SIZE = 64 * 1024
 
@@ -68,6 +71,41 @@ class PlainFrontEnd:
 
     def result_retried(self, task: Task, session_id: str, recovered: bool) -> None:
         self._report(ResultRetried(task, session_id, recovered))
+
+    def review_step_finished(
+        self,
+        task: Task,
+        kind: str,
+        round: int,
+        error: str | None,
+        findings: int,
+        seconds: float,
+    ) -> None:
+        step = f"{kind} round {round}"
+        if error:
+            print(f"task {task.id}: {step} failed: {error}", flush=True)
+        else:
+            print(f"task {task.id}: {step} finished, findings: {findings}", flush=True)
+
+        self._report(ReviewStepFinished(task, kind, round, error, findings, seconds))
+
+    def issue_filed(
+        self, task: Task, finding: Finding, url: str | None, error: str | None
+    ) -> None:
+        if error:
+            where = f"{finding.file}:{finding.line}"
+            print(
+                f"task {task.id}: could not file an issue for {where}: {error}",
+                flush=True,
+            )
+        else:
+            print(f"task {task.id}: filed {url}", flush=True)
+
+        self._report(IssueFiled(task, finding, url, error))
+
+    def issues_skipped(self, task: Task, reason: str) -> None:
+        print(f"task {task.id}: no issues filed: {reason}", flush=True)
+        self._report(IssuesSkipped(task, reason))
 
     async def run_action(
         self, task: Task, action: Action, env: Mapping[str, str]

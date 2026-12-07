@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from milhouse.tasks import Action, RunResult, Task
+from milhouse.tasks import Action, Finding, RunResult, Task
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,28 @@ class FrontEnd(Protocol):
 
     def result_retried(self, task: Task, session_id: str, recovered: bool) -> None:
         """Note that a session dropped its result line and was asked once for it."""
+        ...
+
+    def review_step_finished(
+        self,
+        task: Task,
+        kind: str,
+        round: int,
+        error: str | None,
+        findings: int,
+        seconds: float,
+    ) -> None:
+        """Note a review step's outcome: its kind, round, failure text, findings left, and duration."""
+        ...
+
+    def issue_filed(
+        self, task: Task, finding: Finding, url: str | None, error: str | None
+    ) -> None:
+        """Note an issue filed for a finding, with its URL, or the error that stopped it."""
+        ...
+
+    def issues_skipped(self, task: Task, reason: str) -> None:
+        """Note that no issues were filed for the task's findings, and why."""
         ...
 
     async def run_action(

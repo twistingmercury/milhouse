@@ -12,14 +12,17 @@ from milhouse.record.events import (
     Event,
     ActionFinished,
     ActionStarted,
+    IssueFiled,
+    IssuesSkipped,
     ResultRetried,
+    ReviewStepFinished,
     RunDone,
     SessionFinished,
     TaskFinished,
     TaskStarted,
 )
 from milhouse.stream.parser import parse_stream_line
-from milhouse.tasks import Action, RunResult, Task
+from milhouse.tasks import Action, Finding, RunResult, Task
 
 
 class StreamFrontEnd:
@@ -59,6 +62,25 @@ class StreamFrontEnd:
 
     def result_retried(self, task: Task, session_id: str, recovered: bool) -> None:
         self._report(ResultRetried(task, session_id, recovered))
+
+    def review_step_finished(
+        self,
+        task: Task,
+        kind: str,
+        round: int,
+        error: str | None,
+        findings: int,
+        seconds: float,
+    ) -> None:
+        self._report(ReviewStepFinished(task, kind, round, error, findings, seconds))
+
+    def issue_filed(
+        self, task: Task, finding: Finding, url: str | None, error: str | None
+    ) -> None:
+        self._report(IssueFiled(task, finding, url, error))
+
+    def issues_skipped(self, task: Task, reason: str) -> None:
+        self._report(IssuesSkipped(task, reason))
 
     async def run_action(
         self, task: Task, action: Action, env: Mapping[str, str]
