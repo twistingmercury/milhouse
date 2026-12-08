@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   review runs only when the rounds run out with findings still open. Then
   milhouse files a GitHub issue for each finding still open. `shared.max_task_review_rounds`
   sets the cap.
+  - A findings file with an unusable line number or a repeated key is
+    refused.
+  - An issue title is always one line, and `@` mentions in finding text are
+    defused so they don't ping anyone.
+  - A `gh` that exits cleanly but prints no issue URL is reported as not
+    filed.
+  - The status line counts a reviewed task's actions per pass.
+  - Review sessions get the run folder as an added directory.
 - A stale v0.6.x placeholder prompt in `~/.local/milhouse/prompts` is replaced
   on the next real run. A prompt you edited is never touched.
 
