@@ -1,5 +1,6 @@
 """The findings file a review writes and the remediation reads."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,11 @@ from milhouse.errors import FindingsFileError
 from milhouse.tasks import Finding
 
 _FIELDS = {"file", "line", "rule", "why"}
+
+# ASCII only: \d and str.isdigit accept digits such as Arabic-Indic ones.
+_LINE_TEXT = re.compile(r"[1-9][0-9]*", re.ASCII)
+
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def read_findings(path: Path) -> list[Finding]:
@@ -25,6 +31,9 @@ def read_findings(path: Path) -> list[Finding]:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError as exc:
         raise _refuse(path, f"is not valid yaml: {exc}") from exc
+    except (ValueError, OverflowError) as exc:
+        # PyYAML converts numbers while loading, and a huge or odd one raises.
+        raise _refuse(path, f"holds a number that cannot be read: {exc}") from exc
 
     if not isinstance(document, list) or not isinstance(root, yaml.SequenceNode):
         raise _refuse(path, "must hold a list of findings, or [] when there are none")
@@ -47,6 +56,7 @@ def _read_finding(path: Path, position: int, entry: Any, node: yaml.Node) -> Fin
     if not isinstance(entry, dict) or not isinstance(node, yaml.MappingNode):
         raise _refuse(path, f"{where} must be a mapping")
 
+    _refuse_merge_key(path, where, node)
     _refuse_repeated_key(path, where, node)
 
     if set(entry) != _FIELDS:
@@ -57,7 +67,7 @@ def _read_finding(path: Path, position: int, entry: Any, node: yaml.Node) -> Fin
     if isinstance(line, bool) or not isinstance(line, int):
         raise _refuse(path, f"{where} line must be a whole number")
 
-    _refuse_unusable_line(path, where, node)
+    line = _read_line(path, where, node)
 
     for name in ("file", "rule", "why"):
         value = entry[name]
@@ -67,6 +77,14 @@ def _read_finding(path: Path, position: int, entry: Any, node: yaml.Node) -> Fin
     return Finding(file=entry["file"], line=line, rule=entry["rule"], why=entry["why"])
 
 
+def _refuse_merge_key(path: Path, where: str, node: yaml.MappingNode) -> None:
+    # A merge key loads fields from another mapping, so the finding no longer
+    # reads the way it is written.
+    for key_node, _ in node.value:
+        if key_node.tag == _MERGE_TAG:
+            raise _refuse(path, f"{where} uses a merge key")
+
+
 def _refuse_repeated_key(path: Path, where: str, node: yaml.MappingNode) -> None:
     # Loading keeps only the last of a repeated key, so the first is lost silently.
     keys = [key_node.value for key_node, _ in node.value]
@@ -74,16 +92,18 @@ def _refuse_repeated_key(path: Path, where: str, node: yaml.MappingNode) -> None
         raise _refuse(path, f"{where} repeats a key")
 
 
-def _refuse_unusable_line(path: Path, where: str, node: yaml.MappingNode) -> None:
+def _read_line(path: Path, where: str, node: yaml.MappingNode) -> int:
     written = ""
     for key_node, value_node in node.value:
         if key_node.value == "line":
             written = value_node.value
 
-    if not written.isdigit() or int(written) < 1:
+    if not _LINE_TEXT.fullmatch(written):
         raise _refuse(
             path, f"{where} line must be plain digits and at least 1, not {written}"
         )
+
+    return int(written)
 
 
 def _refuse(path: Path, reason: str) -> FindingsFileError:

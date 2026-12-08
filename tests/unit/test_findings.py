@@ -134,6 +134,64 @@ def test_repeated_key_is_refused(tmp_path: Path) -> None:
     assert "finding 1" in str(raised.value)
 
 
+@pytest.mark.parametrize("line", ["012", "010"])
+def test_leading_zero_line_is_refused(tmp_path: Path, line: str) -> None:
+    # YAML 1.1 reads a leading zero as octal, so 012 would load as 10.
+    path = tmp_path / "findings.yaml"
+    path.write_text(_VALID_ENTRY + _finding_with_line(line))
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+    assert "finding 2" in str(raised.value)
+
+
+def test_non_ascii_digit_line_is_refused(tmp_path: Path) -> None:
+    # str.isdigit and int() both accept Arabic-Indic digits that look like text.
+    path = tmp_path / "findings.yaml"
+    path.write_text(_finding_with_line('!!int "\u0663"'))
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+    assert "finding 1" in str(raised.value)
+
+
+def test_merge_key_is_refused(tmp_path: Path) -> None:
+    # A merge key pulls fields in from another mapping, so the written text of
+    # the finding no longer shows what was loaded.
+    path = tmp_path / "findings.yaml"
+    path.write_text(_VALID_ENTRY + "- {<<: {file: a.py, rule: r, why: w}, line: 3}\n")
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+    assert "finding 2" in str(raised.value)
+
+
+def test_huge_number_is_a_findings_error(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_finding_with_line("9" * 5000))
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+
+
+def test_unconvertible_int_is_a_findings_error(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_finding_with_line('!!int "\u00b2"'))
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+
+
 def test_plain_line_still_reads(tmp_path: Path) -> None:
     path = tmp_path / "findings.yaml"
     path.write_text(_finding_with_line("12"))
