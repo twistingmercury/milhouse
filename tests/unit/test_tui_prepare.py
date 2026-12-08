@@ -450,3 +450,22 @@ async def test_prepare_refuses_when_the_loader_refuses(work_dir: Path) -> None:
 
     with pytest.raises(RefusedError, match="task_review.md"):
         await prepare(settings)
+
+
+async def test_prepare_keeps_review_settings_that_were_already_read(
+    work_dir: Path,
+) -> None:
+    already = ReviewSettings(
+        review_prompt="review", remediation_prompt="remediate", max_rounds=1
+    )
+
+    def loader() -> ReviewSettings:
+        raise AssertionError("settings were already read")
+
+    settings = _settings(work_dir, review=already, review_loader=loader)
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+
+    prepared = await prepare(settings)
+
+    assert prepared.options.review is already
+    prepared.close()

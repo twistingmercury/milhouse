@@ -182,6 +182,26 @@ def test_huge_number_is_a_findings_error(tmp_path: Path) -> None:
     assert str(path) in str(raised.value)
 
 
+def test_huge_number_is_called_a_number(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_finding_with_line("9" * 5000))
+
+    with pytest.raises(FindingsFileError, match="holds a number that cannot be read"):
+        read_findings(path)
+
+
+def test_impossible_date_nested_in_a_list_is_still_refused(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text("- {file: a.py, line: 1, rule: r, why: [x, [2001-02-30]]}\n")
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    message = str(raised.value)
+    assert "cannot be loaded" in message
+    assert "number" not in message
+
+
 def test_unconvertible_int_is_a_findings_error(tmp_path: Path) -> None:
     path = tmp_path / "findings.yaml"
     path.write_text(_finding_with_line('!!int "\u00b2"'))

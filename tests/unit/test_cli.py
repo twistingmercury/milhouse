@@ -27,7 +27,7 @@ from helpers import (
 )
 
 from milhouse import cli
-from milhouse.config import ReviewSettings, SandboxDefault
+from milhouse.config import Config, ReviewSettings, SandboxDefault
 from milhouse.engine.sandbox import sandbox_args
 from milhouse.engine.stop import Stop
 from milhouse.errors import MilhouseError, RefusedError, RunCancelledError, UsageError
@@ -3253,3 +3253,35 @@ def test_open_view_gives_the_view_a_review_loader(
     assert seen[0].review is None
     assert seen[0].review_loader is not None
     assert seen[0].review_loader() is chosen
+
+
+def test_a_dry_run_checks_the_review_prompts_but_drops_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tasks_file = tmp_path / "tasks.yaml"
+    tasks_file.write_text(
+        "shared:\n  prompt: do it\ntasks:\n"
+        "  - id: 1\n    name: First\n    prompt: p\n    task_review: true\n"
+    )
+    checked: list[bool] = []
+
+    def fake_review_settings(config: object, dry_run: bool) -> ReviewSettings:
+        checked.append(dry_run)
+        return ReviewSettings(
+            review_prompt="review", remediation_prompt="remediate", max_rounds=2
+        )
+
+    monkeypatch.setattr(cli, "review_settings", fake_review_settings)
+    config = Config(
+        sandbox=None,
+        task_review_prompt="",
+        task_review_max_rounds=1,
+        task_remediation_prompt="",
+    )
+
+    dry = cli._review_for(config, str(tasks_file), dry_run=True)
+    real = cli._review_for(config, str(tasks_file), dry_run=False)
+
+    assert checked == [True, False]
+    assert dry is None
+    assert real is not None
