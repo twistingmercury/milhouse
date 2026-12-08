@@ -6,6 +6,7 @@ from milhouse.record.events import (
     Activity,
     ActionFinished,
     ActionStarted,
+    ReviewStepFinished,
     RunDone,
     SessionFinished,
     TaskFinished,
@@ -289,3 +290,53 @@ def test_the_step_count_is_the_running_tasks_own_actions_plus_the_shared_ones() 
     progress.feed(TaskStarted(task=second))
     progress.feed(ActionStarted(task=second, action=Action(command="shared")))
     assert "action 1 of 1: shared" in progress.text()
+
+
+def _review_step(task: Task) -> ReviewStepFinished:
+    return ReviewStepFinished(task, "review", 1, None, 1, 1.0)
+
+
+def test_review_task_restarts_the_action_number_after_a_review_step() -> None:
+    progress = Progress(total_tasks=1, shared_action_count=0)
+    own = [Action(command="own one"), Action(command="own two")]
+    task = Task(id=1, name="Reviewed", prompt="p", actions=own, task_review=True)
+
+    progress.feed(TaskStarted(task=task))
+    progress.feed(ActionStarted(task=task, action=own[0]))
+    progress.feed(ActionStarted(task=task, action=own[1]))
+    assert "action 2 of 2: own two" in progress.text()
+
+    progress.feed(_review_step(task))
+    progress.feed(ActionStarted(task=task, action=own[0]))
+    assert "action 1 of 2: own one" in progress.text()
+
+    progress.feed(ActionStarted(task=task, action=own[1]))
+    assert "action 2 of 2: own two" in progress.text()
+
+
+def test_review_task_counts_shared_actions_against_the_shared_count() -> None:
+    progress = Progress(total_tasks=1, shared_action_count=1)
+    own = [Action(command="own one"), Action(command="own two")]
+    shared = Action(command="shared")
+    task = Task(id=1, name="Reviewed", prompt="p", actions=own, task_review=True)
+
+    progress.feed(TaskStarted(task=task))
+    progress.feed(ActionStarted(task=task, action=own[0]))
+    progress.feed(_review_step(task))
+    progress.feed(ActionStarted(task=task, action=shared))
+
+    assert "action 1 of 1: shared" in progress.text()
+
+
+def test_task_without_review_is_labelled_as_before() -> None:
+    progress = Progress(total_tasks=1, shared_action_count=1)
+    own = Action(command="own")
+    shared = Action(command="shared")
+    task = Task(id=1, name="Plain", prompt="p", actions=[own])
+
+    progress.feed(TaskStarted(task=task))
+    progress.feed(ActionStarted(task=task, action=own))
+    assert "action 1 of 2: own" in progress.text()
+
+    progress.feed(ActionStarted(task=task, action=shared))
+    assert "action 2 of 2: shared" in progress.text()
