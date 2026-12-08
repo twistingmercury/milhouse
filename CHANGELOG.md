@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sets the cap.
   - A findings file with an unusable line number or a repeated key is
     refused.
+  - A line number with a leading zero or a non-ASCII digit, and a merge key,
+    are refused too. A number that cannot be read is a findings-file error,
+    not a crash.
+  - The review prompts are checked only when a task opts in.
+  - A symlinked prompt stays a symlink when a placeholder is refreshed.
   - An issue title is always one line, and `@` mentions in finding text are
     defused so they don't ping anyone.
   - A `gh` that exits cleanly but prints no issue URL is reported as not
