@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import stat
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -882,3 +883,48 @@ def test_prompt_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
         review_settings(config, dry_run=True)
 
     assert str(prompt) in str(caught.value)
+
+
+def test_refresh_keeps_a_symlinked_prompt_a_symlink(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    target = tmp_path / "shared_review.md"
+    target.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+    review.unlink()
+    review.symlink_to(target)
+    config = parse(DOCUMENTED, folder)
+
+    replaced = refresh_placeholder_prompts(config)
+
+    assert replaced == [review]
+    assert review.is_symlink()
+    assert target.read_text(encoding="utf-8") == shipped_prompt("task_review.md")
+
+
+def test_refresh_keeps_the_permission_bits(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    review.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+    review.chmod(0o640)
+    config = parse(DOCUMENTED, folder)
+
+    refresh_placeholder_prompts(config)
+
+    assert review.read_text(encoding="utf-8") == shipped_prompt("task_review.md")
+    assert stat.S_IMODE(review.stat().st_mode) == 0o640
+
+
+def test_refresh_refuses_when_the_staging_path_is_a_directory(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    review.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+    staging = folder / "prompts" / ".task_review.md.milhouse-new"
+    staging.mkdir()
+    config = parse(DOCUMENTED, folder)
+
+    with pytest.raises(RefusedError) as caught:
+        refresh_placeholder_prompts(config)
+
+    assert caught.value.reason == CONFIG_UNWRITABLE
+    assert str(review) in str(caught.value)
+    assert review.read_text(encoding="utf-8") == OLD_REVIEW_PLACEHOLDER

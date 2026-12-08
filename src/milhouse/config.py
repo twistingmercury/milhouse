@@ -223,15 +223,27 @@ def _is_placeholder(path: Path, placeholder: str) -> bool:
 def _replace_with_shipped(path: Path, shipped_name: str) -> None:
     """Write the shipped prompt over the file in one step, so a stop never leaves half of it."""
     shipped = files("milhouse") / "defaults" / "prompts" / shipped_name
-    staging = path.with_name(f".{path.name}.milhouse-new")
+    # Replacing a symlink would swap the link for a plain file, so the real
+    # file is the one that gets replaced, and the staged copy sits beside it.
+    target = path.resolve()
+    staging = target.with_name(f".{target.name}.milhouse-new")
     try:
         staging.write_bytes(shipped.read_bytes())
-        staging.replace(path)
+        shutil.copymode(target, staging)
+        staging.replace(target)
     except OSError as error:
-        staging.unlink(missing_ok=True)
+        _remove_staging(staging)
         raise RefusedError(
             CONFIG_UNWRITABLE, f"cannot replace {path}: {error.strerror or error}"
         ) from error
+
+
+def _remove_staging(staging: Path) -> None:
+    """Remove the staged file; a failure here must not hide the refusal that follows."""
+    try:
+        staging.unlink(missing_ok=True)
+    except OSError:
+        return
 
 
 def _refuse_without_marker(
