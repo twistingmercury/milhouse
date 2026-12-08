@@ -3116,11 +3116,23 @@ def _fake_review_settings(monkeypatch: pytest.MonkeyPatch) -> ReviewSettings:
     return chosen
 
 
+OPTED_IN_YAML = (
+    "shared:\n  prompt: shared\ntasks:\n"
+    "  - id: 1\n    name: a\n    prompt: p\n    task_review: true\n"
+)
+
+
+def _opt_in(folder: Path) -> None:
+    """Make the run folder's one task ask for a review."""
+    (folder / "tasks.yaml").write_text(OPTED_IN_YAML, encoding="utf-8")
+
+
 def test_dry_run_reads_the_prompts(
     home: Path, folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     prompt = _prompt_file(home, "task_review.md")
     prompt.write_bytes(b"\xff\xfe not utf-8")
+    _opt_in(folder)
 
     code = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
 
@@ -3144,10 +3156,57 @@ def test_real_run_prints_updated_for_a_replaced_prompt(
     assert "{findings_file}" in prompt.read_text(encoding="utf-8")
 
 
+def test_marker_less_prompt_is_ignored_when_no_task_opts_in(
+    home: Path, folder: Path, sessions: list[list[str]]
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_text("no marker here\n", encoding="utf-8")
+
+    real = cli.main(["-d", str(folder), "--yolo", "--plain"])
+    dry = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
+
+    assert real == 0
+    assert dry == 0
+
+
+def test_marker_less_prompt_is_refused_when_a_task_opts_in(
+    home: Path, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_text("no marker here\n", encoding="utf-8")
+    _opt_in(folder)
+
+    real = cli.main(["-d", str(folder), "--yolo", "--plain"])
+    real_err = capsys.readouterr().err
+    dry = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
+    dry_err = capsys.readouterr().err
+
+    assert real == 3
+    assert dry == 3
+    assert f"{prompt} has no {{findings_file}} marker" in real_err
+    assert f"{prompt} has no {{findings_file}} marker" in dry_err
+
+
+def test_unparseable_task_file_keeps_its_own_error(
+    home: Path, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_text("no marker here\n", encoding="utf-8")
+    (folder / "tasks.yaml").write_text("tasks: [unclosed\n", encoding="utf-8")
+
+    code = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
+
+    err = capsys.readouterr().err
+    assert code == 3
+    assert "failed to parse yaml tasks" in err
+    assert str(prompt) not in err
+
+
 def test_route_passes_review_settings_to_plain_mode(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     chosen = _fake_review_settings(monkeypatch)
+    _opt_in(folder)
     handed_over: list[ReviewSettings | None] = []
 
     async def fake_start(
@@ -3173,6 +3232,7 @@ def test_open_view_passes_review_settings_to_the_view(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     chosen = _fake_review_settings(monkeypatch)
+    _opt_in(folder)
     seen = _capture_view(monkeypatch)
 
     code = cli.main(["-d", str(folder), "--yolo"])

@@ -23,6 +23,7 @@ from milhouse.config import (
     refresh_placeholder_prompts,
     review_settings,
 )
+from milhouse.engine.loop import read_tasks
 from milhouse.engine.sandbox import bypass_args, sandbox_args, settings_args
 from milhouse.engine.stop import Stop
 from milhouse.errors import (
@@ -31,6 +32,7 @@ from milhouse.errors import (
     MilhouseError,
     RefusedError,
     RunCancelledError,
+    TaskFileError,
     UsageError,
 )
 from milhouse.plain.dryrun import dry_run
@@ -240,9 +242,7 @@ def _startup_checks(
 
         check_reset_flag(args.reset_failed, args.dry_run, args.validate)
         check_strict_flag(args.strict, args.dry_run)
-        # A dry run checks the prompts like a real run, so a bad one shows before the real run; it starts no session, so it drops the settings.
-        checked = review_settings(config, dry_run=args.dry_run)
-        review = None if args.dry_run else checked
+        review = _review_for(config, tasks_file, args.dry_run)
         if wants_tui(args):
             return _open_view(args, tasks_file, answer, review)
 
@@ -256,6 +256,38 @@ def _startup_checks(
         return exc.exit_code
 
     return _Startup(tasks_file, answer, session, review)
+
+
+def _review_for(
+    config: Config, tasks_file: str, dry_run: bool
+) -> ReviewSettings | None:
+    """Read the review prompts when a task opts in; no opt-in leaves them unread."""
+    if not _any_task_opts_in(tasks_file):
+        return None
+
+    # A dry run checks the prompts like a real run, so a bad one shows before the real run; it starts no session, so it drops the settings.
+    checked = review_settings(config, dry_run=dry_run)
+    if dry_run:
+        return None
+
+    return checked
+
+
+def _any_task_opts_in(tasks_file: str) -> bool:
+    """Report whether a task in the file has task_review: true.
+
+    A file that cannot be read or parsed counts as no opt-in, so its own error
+    is the one the user sees, from the same place as before.
+    """
+    if not tasks_file:
+        return False
+
+    try:
+        task_list = read_tasks(tasks_file)
+    except TaskFileError:
+        return False
+
+    return any(task.task_review for task in task_list.tasks)
 
 
 def _handle_missing_config_folder(dry_run: bool) -> int:
