@@ -1,6 +1,7 @@
 """File one GitHub issue per finding a completed task left open, through the gh command."""
 
 import asyncio
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from subprocess import PIPE
@@ -11,6 +12,16 @@ from milhouse.tasks import Finding, Task
 
 # A gh call that hangs must not hold the run; a minute is far beyond a normal one.
 _GH_LIMIT_SECONDS = 60.0
+
+# GitHub rejects or mangles a longer title.
+_TITLE_LIMIT = 256
+
+# An @ that starts a mention: not part of a word (an email address is not one)
+# and followed by the first character of a name.
+_MENTION = re.compile(r"(?<!\w)@(?=[A-Za-z0-9])")
+
+# Invisible, so the text reads the same, but it breaks the @name pattern.
+_ZERO_WIDTH_SPACE = "\u200b"
 
 
 @dataclass(frozen=True)
@@ -43,8 +54,8 @@ async def file_issues(
 
 
 async def _file_issue(task: Task, finding: Finding, front_end: FrontEnd) -> None:
-    title = f"{finding.rule}: {finding.file}"
-    body = (
+    title = _issue_title(f"{finding.rule}: {finding.file}")
+    body = _defuse_mentions(
         f"File: {finding.file}\n"
         f"Line: {finding.line}\n"
         f"Rule: {finding.rule}\n"
@@ -56,6 +67,25 @@ async def _file_issue(task: Task, finding: Finding, front_end: FrontEnd) -> None
         return
 
     front_end.issue_filed(task, finding, created.stdout.strip(), None)
+
+
+def _issue_title(text: str) -> str:
+    """One line of at most 256 characters, cut with an ellipsis, with no mention that pings."""
+    one_line = " ".join(text.split())
+    safe = _defuse_mentions(one_line)
+    if len(safe) <= _TITLE_LIMIT:
+        return safe
+
+    return safe[: _TITLE_LIMIT - 1] + "…"
+
+
+def _defuse_mentions(text: str) -> str:
+    """Put a zero-width space after each @ that starts a mention.
+
+    Finding text comes from a model reading arbitrary files, so it can hold an
+    @name; filed as it is, GitHub would notify that user or team.
+    """
+    return _MENTION.sub("@" + _ZERO_WIDTH_SPACE, text)
 
 
 async def _run_gh(arguments: Sequence[str]) -> _GhResult:

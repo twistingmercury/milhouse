@@ -14,7 +14,8 @@ from milhouse.tasks import Finding, Task
 FIRST = Finding(file="a.py", line=3, rule="Never-nester", why="nests four deep")
 SECOND = Finding(file="b.py", line=9, rule="Named callbacks", why="inline lambda")
 
-# A gh that records every call. FAKEGH_AUTH_FAIL fails `auth status`, and
+# A gh that records every call, a line break in an argument as a backslash and
+# an n so the record shows it. FAKEGH_AUTH_FAIL fails `auth status`, and
 # FAKEGH_CREATE_FAIL_ON fails the create whose title holds that text.
 FAKE_GH = """\
 import os
@@ -22,7 +23,7 @@ import sys
 
 argv = sys.argv[1:]
 with open(os.environ["FAKEGH_RECORD_FILE"], "a", encoding="utf-8") as record:
-    record.write("\\t".join(argv).replace("\\n", " ") + "\\n")
+    record.write("\\t".join(argv).replace("\\n", "\\\\n") + "\\n")
 
 if argv[:2] == ["auth", "status"]:
     if os.environ.get("FAKEGH_AUTH_FAIL"):
@@ -159,3 +160,51 @@ async def test_a_failed_create_does_not_stop_the_others(
     assert second[0] == SECOND
     assert second[1] is not None
     assert second[2] is None
+
+
+def _created(record: Path) -> tuple[str, str]:
+    """The title and the body of the first issue the fake gh was asked to create."""
+    call = _calls(record)[1]
+    title = call[call.index("--title") + 1]
+    body = call[call.index("--body") + 1]
+    return title, body
+
+
+async def test_title_with_a_line_break_is_one_line(gh_record: Path) -> None:
+    finding = Finding(file="a.py", line=3, rule="Never\nnester", why="w")
+
+    await file_issues(_task(), [finding], _IssueFrontEnd())
+
+    title, _ = _created(gh_record)
+    assert title == "Never nester: a.py"
+
+
+async def test_long_title_is_cut_to_256_characters(gh_record: Path) -> None:
+    finding = Finding(file="x" * 300, line=3, rule="Never-nester", why="w")
+
+    await file_issues(_task(), [finding], _IssueFrontEnd())
+
+    title, _ = _created(gh_record)
+    assert len(title) == 256
+    assert title.endswith("…")
+    assert title.startswith("Never-nester: xxx")
+
+
+async def test_mention_in_the_why_is_defused(gh_record: Path) -> None:
+    finding = Finding(file="a.py", line=3, rule="Rule", why="ask @octocat to look")
+
+    await file_issues(_task(), [finding], _IssueFrontEnd())
+
+    _, body = _created(gh_record)
+    assert "@octocat" not in body
+    assert "@\u200boctocat" in body
+
+
+async def test_mention_in_the_title_is_defused(gh_record: Path) -> None:
+    finding = Finding(file="a.py", line=3, rule="Ping @octocat", why="w")
+
+    await file_issues(_task(), [finding], _IssueFrontEnd())
+
+    title, _ = _created(gh_record)
+    assert "@octocat" not in title
+    assert "@\u200boctocat" in title
