@@ -192,6 +192,31 @@ def test_unconvertible_int_is_a_findings_error(tmp_path: Path) -> None:
     assert str(path) in str(raised.value)
 
 
+def test_deeply_nested_findings_file_is_a_findings_error(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text("[" * 5000)
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+
+
+def test_impossible_date_is_refused_without_calling_it_a_number(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text("- {file: a.py, line: 1, rule: r, why: 2001-02-30}\n")
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    message = str(raised.value)
+    assert str(path) in message
+    assert "cannot be loaded" in message
+    assert "number" not in message
+
+
 def test_plain_line_still_reads(tmp_path: Path) -> None:
     path = tmp_path / "findings.yaml"
     path.write_text(_finding_with_line("12"))

@@ -16,6 +16,8 @@ _LINE_TEXT = re.compile(r"[1-9][0-9]*", re.ASCII)
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 
+_NUMBER_TAGS = {"tag:yaml.org,2002:int", "tag:yaml.org,2002:float"}
+
 
 def read_findings(path: Path) -> list[Finding]:
     """Read the findings file; an empty list means a clean review, anything unusable raises."""
@@ -31,9 +33,11 @@ def read_findings(path: Path) -> list[Finding]:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError as exc:
         raise _refuse(path, f"is not valid yaml: {exc}") from exc
+    except RecursionError as exc:
+        # Nesting deeper than the interpreter allows overflows the loader's stack.
+        raise _refuse(path, "is nested too deeply to be loaded") from exc
     except (ValueError, OverflowError) as exc:
-        # PyYAML converts numbers while loading, and a huge or odd one raises.
-        raise _refuse(path, f"holds a number that cannot be read: {exc}") from exc
+        raise _refuse(path, _conversion_reason(text, exc)) from exc
 
     if not isinstance(document, list) or not isinstance(root, yaml.SequenceNode):
         raise _refuse(path, "must hold a list of findings, or [] when there are none")
@@ -104,6 +108,44 @@ def _read_line(path: Path, where: str, node: yaml.MappingNode) -> int:
         )
 
     return int(written)
+
+
+def _conversion_reason(text: str, error: Exception) -> str:
+    # PyYAML converts scalars while loading, and a huge number or an impossible
+    # date raises. Only the number deserves to be called a number, so rebuild
+    # each scalar to find the one that fails and look at what it was tagged as.
+    if _failing_tag(text) in _NUMBER_TAGS:
+        return f"holds a number that cannot be read: {error}"
+
+    return f"cannot be loaded: {error}"
+
+
+def _failing_tag(text: str) -> str:
+    constructor = yaml.SafeLoader("")
+    pending = [yaml.compose(text, Loader=yaml.SafeLoader)]
+    # An alias can point back at its own parent, so a node is visited once.
+    seen: set[int] = set()
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+
+        seen.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+            continue
+
+        if isinstance(node, yaml.MappingNode):
+            for key_node, value_node in node.value:
+                pending.extend((key_node, value_node))
+            continue
+
+        try:
+            constructor.construct_object(node)
+        except (ValueError, OverflowError):
+            return node.tag
+
+    return ""
 
 
 def _refuse(path: Path, reason: str) -> FindingsFileError:
