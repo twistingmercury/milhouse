@@ -485,8 +485,11 @@ async def _step_session(
 ) -> _Outcome:
     """Run a review or remediation as a fresh session and judge it by its result line, as a task's is."""
     stdin_text = f"{fill_findings_path(prompt, findings_path)}\n\n{task.text()}\n"
+    # The findings file may sit outside the project, where a sandboxed session
+    # cannot write unless it is given that folder.
+    added_dirs = [str(findings_path.parent)]
     try:
-        result = await _session_result(task, stdin_text, options, front_end)
+        result = await _session_result(task, stdin_text, options, front_end, added_dirs)
     except asyncio.CancelledError:
         # Nothing is saved, so the next run picks the task up again.
         raise RunCancelledError(f"task {task.id}: {task.name}: stopped") from None
@@ -519,11 +522,15 @@ def _step_error(ended: _Outcome) -> str | None:
 
 
 async def _session_result(
-    task: Task, stdin_text: str, options: RunOptions, front_end: FrontEnd
+    task: Task,
+    stdin_text: str,
+    options: RunOptions,
+    front_end: FrontEnd,
+    added_dirs: Sequence[str] = (),
 ) -> SessionResult:
     """Run the task's session; when it dropped its result line, ask once for only that line."""
     session_id = new_session_id()
-    argv = _session_argv(front_end, options, "--session-id", session_id)
+    argv = _session_argv(front_end, options, "--session-id", session_id, added_dirs)
     result = await front_end.run_session(replace(task), argv, stdin_text)
     if result.error is not None:
         return result
@@ -532,7 +539,7 @@ async def _session_result(
         return result
 
     # The same id and flags resume the same conversation under the same sandbox.
-    resume_argv = _session_argv(front_end, options, "--resume", session_id)
+    resume_argv = _session_argv(front_end, options, "--resume", session_id, added_dirs)
     follow_up = await front_end.run_session(
         replace(task), resume_argv, f"{RESULT_REQUEST}\n"
     )
@@ -549,9 +556,13 @@ async def _session_result(
 
 
 def _session_argv(
-    front_end: FrontEnd, options: RunOptions, id_flag: str, session_id: str
+    front_end: FrontEnd,
+    options: RunOptions,
+    id_flag: str,
+    session_id: str,
+    added_dirs: Sequence[str] = (),
 ) -> list[str]:
-    return [
+    argv = [
         "claude",
         "--print",
         *front_end.session_flags,
@@ -559,6 +570,11 @@ def _session_argv(
         id_flag,
         session_id,
     ]
+    if not added_dirs:
+        return argv
+
+    # --add-dir takes a list, so it goes last and keeps later flags out of it.
+    return [*argv, "--add-dir", *added_dirs]
 
 
 def new_session_id() -> str:

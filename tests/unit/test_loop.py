@@ -1148,6 +1148,46 @@ async def test_clean_review_completes_with_no_remediation(
     assert _saved_states(tmp_path) == [(COMPLETED, "")]
 
 
+async def test_review_session_gets_the_run_folder_as_an_added_dir(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, CLEAN_REVIEW])
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    review_argv = fake_claude_records(record)[1]["argv"]
+    # --add-dir takes a list, so it is the last flag and the folder is the last word.
+    assert review_argv[-2:] == ["--add-dir", str(tmp_path / "run")]
+
+
+async def test_remediation_session_gets_the_run_folder_as_an_added_dir(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, CLEAN_REVIEW]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), front_end, max_rounds=2)
+
+    calls = fake_claude_records(record)
+    assert front_end.events == ["task", "review", "remediation", "review"]
+    run_folder = str(tmp_path / "run")
+    for index in (1, 2, 3):
+        assert calls[index]["argv"][-2:] == ["--add-dir", run_folder]
+
+
+async def test_task_session_argv_is_unchanged(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, CLEAN_REVIEW])
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    task_argv = fake_claude_records(record)[0]["argv"]
+    assert "--add-dir" not in task_argv
+    assert without_session_id(task_argv) == ["--print", *bypass_args()]
+
+
 async def test_findings_then_clean_second_review_stops_early(
     record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
