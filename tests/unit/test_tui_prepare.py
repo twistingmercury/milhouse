@@ -469,3 +469,21 @@ async def test_prepare_keeps_review_settings_that_were_already_read(
 
     assert prepared.options.review is already
     prepared.close()
+
+
+async def test_prepare_writes_nothing_when_the_loader_refuses(work_dir: Path) -> None:
+    def loader() -> ReviewSettings:
+        raise RefusedError(INVALID_CONFIG, "task_review.md has no marker")
+
+    settings = _settings(
+        work_dir, review_loader=loader, after_task=[Action(command="true")]
+    )
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+    before = Path(settings.tasks_file).read_bytes()
+
+    with pytest.raises(RefusedError):
+        await prepare(settings)
+
+    assert Path(settings.tasks_file).read_bytes() == before
+    assert not settings.log_folder().exists()
+    assert settings.review is None
