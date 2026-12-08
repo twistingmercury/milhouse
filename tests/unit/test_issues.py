@@ -195,6 +195,30 @@ async def test_long_title_is_cut_to_256_characters(gh_record: Path) -> None:
     assert title.startswith("Never-nester: xxx")
 
 
+async def test_title_of_exactly_256_characters_is_not_cut(gh_record: Path) -> None:
+    prefix = "Never-nester: "
+    finding = Finding(
+        file="x" * (256 - len(prefix)), line=3, rule="Never-nester", why="w"
+    )
+
+    await file_issues(_task(), [finding], _IssueFrontEnd())
+
+    title, _ = _created(gh_record)
+    assert len(title) == 256
+    assert title == prefix + "x" * (256 - len(prefix))
+    assert not title.endswith("…")
+
+
+async def test_email_address_is_not_defused(gh_record: Path) -> None:
+    finding = Finding(file="a.py", line=3, rule="Rule", why="write to jane@example.com")
+
+    await file_issues(_task(), [finding], _IssueFrontEnd())
+
+    _, body = _created(gh_record)
+    assert "jane@example.com" in body
+    assert "\u200b" not in body
+
+
 async def test_mention_in_the_why_is_defused(gh_record: Path) -> None:
     finding = Finding(file="a.py", line=3, rule="Rule", why="ask @octocat to look")
 

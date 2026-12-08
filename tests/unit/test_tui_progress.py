@@ -328,6 +328,21 @@ def test_review_task_counts_shared_actions_against_the_shared_count() -> None:
     assert "action 1 of 1: shared" in progress.text()
 
 
+def test_shared_action_equal_to_an_own_action_counts_against_the_shared_list() -> None:
+    progress = Progress(total_tasks=1, shared_action_count=1)
+    own = [Action(command="same"), Action(command="own two")]
+    # Equal to own[0] but not the same object, as a shared action read from the file is.
+    shared = Action(command="same")
+    task = Task(id=1, name="Reviewed", prompt="p", actions=own, task_review=True)
+
+    progress.feed(TaskStarted(task=task))
+    progress.feed(ActionStarted(task=task, action=own[0]))
+    progress.feed(_review_step(task))
+    progress.feed(ActionStarted(task=task, action=shared))
+
+    assert "action 1 of 1: same" in progress.text()
+
+
 def test_task_without_review_is_labelled_as_before() -> None:
     progress = Progress(total_tasks=1, shared_action_count=1)
     own = Action(command="own")

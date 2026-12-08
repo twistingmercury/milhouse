@@ -1160,6 +1160,25 @@ async def test_review_session_gets_the_run_folder_as_an_added_dir(
     assert review_argv[-2:] == ["--add-dir", str(tmp_path / "run")]
 
 
+async def test_resume_retry_of_a_review_keeps_the_added_dir(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dropped_result_line = {"FAKECLAUDE_FINDINGS": "[]\n", "FAKECLAUDE_OUTPUT": ""}
+    script_fake_claude(
+        monkeypatch, tmp_path, [PLAIN_SESSION, dropped_result_line, PLAIN_SESSION]
+    )
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    calls = fake_claude_records(record)
+    assert len(calls) == 3
+    review_argv = calls[1]["argv"]
+    resume_argv = calls[2]["argv"]
+    assert "--session-id" in review_argv
+    assert "--resume" in resume_argv
+    assert resume_argv[-2:] == ["--add-dir", str(tmp_path / "run")]
+
+
 async def test_remediation_session_gets_the_run_folder_as_an_added_dir(
     record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1739,6 +1758,26 @@ async def test_completed_task_with_open_findings_files_them(
 
     assert gh_record.read_text().splitlines() == ["auth status", "issue create"]
     assert _saved_states(tmp_path) == [(COMPLETED, "")]
+
+
+async def test_every_open_finding_is_filed(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    three_findings = {
+        "FAKECLAUDE_FINDINGS": (
+            "- {file: a.py, line: 1, rule: First rule, why: first reason}\n"
+            "- {file: b.py, line: 2, rule: Second rule, why: second reason}\n"
+            "- {file: c.py, line: 3, rule: Third rule, why: third reason}\n"
+        )
+    }
+    # One round, so the final review lists all three findings again.
+    steps = [PLAIN_SESSION, three_findings, PLAIN_SESSION, three_findings]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    assert gh_record.read_text().splitlines() == ["auth status"] + ["issue create"] * 3
 
 
 async def test_completed_task_with_no_findings_runs_no_gh(
