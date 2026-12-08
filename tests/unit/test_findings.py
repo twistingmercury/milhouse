@@ -85,6 +85,62 @@ def test_a_valid_entry_before_a_bad_one_does_not_rescue_the_file(
         read_findings(path)
 
 
+def _finding_with_line(line: str) -> str:
+    return f"- {{file: a.py, line: {line}, rule: r, why: w}}\n"
+
+
+@pytest.mark.parametrize("line", ["-3", "0"])
+def test_line_below_one_is_refused(tmp_path: Path, line: str) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_VALID_ENTRY + _finding_with_line(line))
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+    assert "finding 2" in str(raised.value)
+
+
+def test_hex_line_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_finding_with_line("0x1F"))
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+    assert "finding 1" in str(raised.value)
+
+
+def test_sexagesimal_line_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_finding_with_line("1:30"))
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+    assert "finding 1" in str(raised.value)
+
+
+def test_repeated_key_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text("- file: a.py\n  line: 3\n  line: 4\n  rule: r\n  why: w\n")
+
+    with pytest.raises(FindingsFileError) as raised:
+        read_findings(path)
+
+    assert str(path) in str(raised.value)
+    assert "finding 1" in str(raised.value)
+
+
+def test_plain_line_still_reads(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_finding_with_line("12"))
+
+    assert read_findings(path) == [Finding("a.py", 12, "r", "w")]
+
+
 def _shipped_prompt(name: str) -> str:
     return (files("milhouse") / "defaults" / "prompts" / name).read_text(
         encoding="utf-8"
