@@ -6,6 +6,7 @@ import platform
 import signal
 import sys
 from collections.abc import Callable, Coroutine
+from functools import partial
 from importlib import metadata
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,7 +245,7 @@ def _startup_checks(
         check_strict_flag(args.strict, args.dry_run)
         review = _review_for(config, tasks_file, args.dry_run)
         if wants_tui(args):
-            return _open_view(args, tasks_file, answer, review)
+            return _open_view(args, tasks_file, answer, review, config)
 
         if not tasks_file:
             _report_missing_dir(parser)
@@ -548,8 +549,13 @@ def _open_view(
     tasks_file: str,
     answer: Answer,
     review: ReviewSettings | None,
+    config: Config,
 ) -> int:
-    """Open the full-screen view with what the flags already answer."""
+    """Open the full-screen view with what the flags already answer.
+
+    The view gets a loader for the review prompts too: a task file chosen or
+    fixed there can opt in after startup looked.
+    """
     # Validates a given settings file; no run starts here.
     session_args(answer, dry_run=True)
     sandbox_file = answer.sandbox_file
@@ -561,6 +567,7 @@ def _open_view(
         action_timeout=args.action_timeout or "",
         reset_failed=args.reset_failed,
         review=review,
+        review_loader=partial(review_settings, config),
     )
     return run_app(settings)
 

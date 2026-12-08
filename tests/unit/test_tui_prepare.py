@@ -11,6 +11,7 @@ from milhouse.config import ReviewSettings
 from milhouse.engine.sandbox import sandbox_args
 from milhouse.engine.stop import Stop
 from milhouse.errors import (
+    INVALID_CONFIG,
     TASK_FILE_UNWRITABLE,
     FailedTasksError,
     RefusedError,
@@ -404,3 +405,48 @@ async def test_prepare_carries_the_review_settings(work_dir: Path) -> None:
 
     assert prepared.options.review is review
     prepared.close()
+
+
+async def test_prepare_reads_the_review_settings_when_a_task_opts_in(
+    work_dir: Path,
+) -> None:
+    loaded = ReviewSettings(
+        review_prompt="review", remediation_prompt="remediate", max_rounds=3
+    )
+    settings = _settings(work_dir, review_loader=lambda: loaded)
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+
+    prepared = await prepare(settings)
+
+    assert prepared.options.review is loaded
+    assert settings.review is loaded
+    prepared.close()
+
+
+async def test_prepare_never_calls_the_loader_without_an_opted_in_task(
+    work_dir: Path,
+) -> None:
+    calls: list[str] = []
+
+    def loader() -> ReviewSettings:
+        calls.append("called")
+        raise AssertionError("the loader must not run")
+
+    settings = _settings(work_dir, review_loader=loader)
+
+    prepared = await prepare(settings)
+
+    assert calls == []
+    assert prepared.options.review is None
+    prepared.close()
+
+
+async def test_prepare_refuses_when_the_loader_refuses(work_dir: Path) -> None:
+    def loader() -> ReviewSettings:
+        raise RefusedError(INVALID_CONFIG, "task_review.md has no marker")
+
+    settings = _settings(work_dir, review_loader=loader)
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+
+    with pytest.raises(RefusedError, match="task_review.md"):
+        await prepare(settings)

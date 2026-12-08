@@ -53,6 +53,7 @@ async def prepare(settings: RunSettings, stop: Stop | None = None) -> Prepared:
     that handle no signals.
     """
     task_list = read_tasks(settings.tasks_file)
+    _load_review_settings(settings, task_list)
     session_args = settings.session_args()
     log_path = _log_folder(settings, task_list)
     # In memory only: the view's own copy was reset for display, and this one
@@ -78,6 +79,20 @@ async def prepare(settings: RunSettings, stop: Stop | None = None) -> Prepared:
         raise
 
     return prepared
+
+
+def _load_review_settings(settings: RunSettings, task_list: TaskList) -> None:
+    """Read the review prompts when a task opts in and startup could not, so a bad prompt refuses the start.
+
+    The file may have been chosen or fixed in the view, after startup looked.
+    """
+    if settings.review is not None or settings.review_loader is None:
+        return
+
+    if not any(task.task_review for task in task_list.tasks):
+        return
+
+    settings.review = settings.review_loader()
 
 
 def _log_folder(settings: RunSettings, task_list: TaskList) -> Path | None:

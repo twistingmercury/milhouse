@@ -3239,3 +3239,17 @@ def test_open_view_passes_review_settings_to_the_view(
 
     assert code == 0
     assert seen[0].review is chosen
+
+
+def test_open_view_gives_the_view_a_review_loader(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = _fake_review_settings(monkeypatch)
+    seen = _capture_view(monkeypatch)
+
+    code = cli.main(["-d", str(folder), "--yolo"])
+
+    assert code == 0
+    assert seen[0].review is None
+    assert seen[0].review_loader is not None
+    assert seen[0].review_loader() is chosen
