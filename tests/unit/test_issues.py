@@ -16,7 +16,8 @@ SECOND = Finding(file="b.py", line=9, rule="Named callbacks", why="inline lambda
 
 # A gh that records every call, a line break in an argument as a backslash and
 # an n so the record shows it. FAKEGH_AUTH_FAIL fails `auth status`, and
-# FAKEGH_CREATE_FAIL_ON fails the create whose title holds that text.
+# FAKEGH_CREATE_FAIL_ON fails the create whose title holds that text, and
+# FAKEGH_CREATE_STDOUT, when set, is what a passing create prints instead of a URL.
 FAKE_GH = """\
 import os
 import sys
@@ -35,6 +36,10 @@ title = argv[argv.index("--title") + 1]
 if os.environ.get("FAKEGH_CREATE_FAIL_ON", "\\0") in title:
     print("could not create the issue", file=sys.stderr)
     sys.exit(1)
+
+if "FAKEGH_CREATE_STDOUT" in os.environ:
+    sys.stdout.write(os.environ["FAKEGH_CREATE_STDOUT"])
+    sys.exit(0)
 
 print("https://github.com/example/repo/issues/" + str(len(title)))
 """
@@ -208,3 +213,28 @@ async def test_mention_in_the_title_is_defused(gh_record: Path) -> None:
     title, _ = _created(gh_record)
     assert "@octocat" not in title
     assert "@\u200boctocat" in title
+
+
+async def test_empty_output_is_reported_as_not_filed(
+    gh_record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKEGH_CREATE_STDOUT", "\n  \n")
+    front_end = _IssueFrontEnd()
+
+    await file_issues(_task(), [FIRST], front_end)
+
+    assert front_end.filed == [(FIRST, None, "gh issue create printed no issue URL")]
+
+
+async def test_url_is_the_last_line_of_the_output(
+    gh_record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "https://github.com/example/repo/issues/7"
+    monkeypatch.setenv(
+        "FAKEGH_CREATE_STDOUT", f"Creating issue in example/repo\n\n  {url}  \n\n"
+    )
+    front_end = _IssueFrontEnd()
+
+    await file_issues(_task(), [FIRST], front_end)
+
+    assert front_end.filed == [(FIRST, url, None)]

@@ -66,7 +66,15 @@ async def _file_issue(task: Task, finding: Finding, front_end: FrontEnd) -> None
         front_end.issue_filed(task, finding, None, created.error)
         return
 
-    front_end.issue_filed(task, finding, created.stdout.strip(), None)
+    # gh can print progress text before the URL, so the URL is the last line.
+    printed = [line.strip() for line in created.stdout.splitlines() if line.strip()]
+    if not printed:
+        front_end.issue_filed(
+            task, finding, None, "gh issue create printed no issue URL"
+        )
+        return
+
+    front_end.issue_filed(task, finding, printed[-1], None)
 
 
 def _issue_title(text: str) -> str:
