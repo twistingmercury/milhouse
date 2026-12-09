@@ -4,7 +4,7 @@
 ![Version](https://img.shields.io/github/v/tag/twistingmercury/milhouse?sort=semver)
 
 > **Maturity Level**: Emerging - in active, initial development; expect breaking changes.</br>
-> **Version**: v0.6.1
+> **Version**: v0.7.0
 >
 > *“Everything's coming up Milhouse!”*
 >

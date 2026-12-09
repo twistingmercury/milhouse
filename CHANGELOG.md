@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
 ### Added
 
 - A task can opt in to a review with `task_review` in `tasks.yaml`. After the
@@ -32,8 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the task limits which tests to write. A task review never reports a test of
     behavior the task asks for, so a later round does not remove it.
   - The review prompt asks for double-quoted text values in the findings file,
-    so a value that starts with a backtick no longer makes the file invalid
-    YAML and fails the task.
+    with each backslash written as two, so a value that starts with a backtick
+    or holds a regex no longer makes the file invalid YAML and fails the task.
   - Filing issues needs `gh`, installed and logged in. milhouse does not check
     for it at startup.
 - A stale v0.6.x placeholder prompt in `~/.local/milhouse/prompts` is replaced
