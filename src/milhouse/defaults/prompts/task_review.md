@@ -13,7 +13,7 @@ You are reviewing work that another Claude session just finished. Assume the wor
 
 ## The findings file
 
-The findings file is a YAML list. Each finding has exactly four fields: `file` (text), `line` (a whole number), `rule` (text, the rule it breaks), and `why` (text, why it matters). Write every text value in double quotes, and put a backslash before any double quote inside it, because a value that starts with a backtick or holds a colon is not valid YAML unquoted. When you find nothing, write an empty list: `[]`.
+The findings file is a YAML list. Each finding has exactly four fields: `file` (text), `line` (a whole number), `rule` (text, the rule it breaks), and `why` (text, why it matters). Write every text value in double quotes, and put a backslash before any double quote inside it, and write each backslash as two, because a value that starts with a backtick or holds a colon is not valid YAML unquoted. When you find nothing, write an empty list: `[]`.
 
 ```yaml
 - file: "src/example.py"

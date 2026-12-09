@@ -301,6 +301,31 @@ def test_review_prompt_tells_the_reviewer_to_quote_text_values() -> None:
     assert "double quotes" in text
 
 
+def test_review_prompt_tells_the_reviewer_to_double_each_backslash() -> None:
+    # In a double-quoted YAML value a single backslash starts an escape, so a
+    # regex such as \d makes the file invalid and fails the task.
+    text = _shipped_prompt("task_review.md")
+
+    assert "write each backslash as two" in text
+
+
+def test_quoted_value_with_doubled_backslash_and_escaped_quote_reads(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(
+        '- file: "a.py"\n'
+        "  line: 3\n"
+        '  rule: "Correctness"\n'
+        '  why: "The regex \\\\d+ never matches \\"x\\"."\n',
+        encoding="utf-8",
+    )
+
+    findings = read_findings(path)
+
+    assert findings[0].why == 'The regex \\d+ never matches "x".'
+
+
 def test_review_prompt_never_reports_a_test_of_the_stated_behavior() -> None:
     # A task remediation adds a test for every behavior bug it fixes, even when
     # the task limits its tests. A review that reported that test would send the
