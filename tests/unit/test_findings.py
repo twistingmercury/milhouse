@@ -277,6 +277,49 @@ def test_review_prompt_carries_the_required_instructions(phrase: str) -> None:
     assert phrase in text
 
 
+def _review_prompt_example() -> str:
+    text = _shipped_prompt("task_review.md")
+    after_fence = text.split("```yaml\n", 1)[1]
+
+    return after_fence.split("```", 1)[0]
+
+
+def test_review_prompt_example_is_a_valid_findings_file(tmp_path: Path) -> None:
+    path = tmp_path / "findings.yaml"
+    path.write_text(_review_prompt_example(), encoding="utf-8")
+
+    findings = read_findings(path)
+
+    assert len(findings) == 1
+
+
+def test_review_prompt_tells_the_reviewer_to_quote_text_values() -> None:
+    # A value that starts with a backtick is invalid YAML unquoted, and the
+    # reviewer quotes code constantly, so the prompt must ask for quotes.
+    text = _shipped_prompt("task_review.md").lower()
+
+    assert "double quotes" in text
+
+
+def test_review_prompt_never_reports_a_test_of_the_stated_behavior() -> None:
+    # A task remediation adds a test for every behavior bug it fixes, even when
+    # the task limits its tests. A review that reported that test would send the
+    # next remediation to delete it.
+    text = _shipped_prompt("task_review.md")
+
+    assert "never a finding" in text
+
+
+def test_review_prompt_asks_to_name_an_untested_behavior_bug() -> None:
+    assert "no existing test catches" in _shipped_prompt("task_review.md")
+
+
+def test_remediation_prompt_asks_for_a_regression_test() -> None:
+    text = _shipped_prompt("task_remediation.md")
+
+    assert "fails without your fix and passes with it" in text
+
+
 def test_remediation_prompt_says_fix_only_the_findings() -> None:
     assert "only" in _shipped_prompt("task_remediation.md").lower()
 

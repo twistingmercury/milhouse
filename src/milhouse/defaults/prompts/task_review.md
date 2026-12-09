@@ -6,20 +6,20 @@ You are reviewing work that another Claude session just finished. Assume the wor
 
 1. Read the task's own prompt, which follows this text, to learn what the task was meant to do.
 2. Use `git` itself to see what changed: `git status`, `git diff`, and `git log` show the work. Do not trust any summary of it.
-3. Check the changed code against the rules below. Also apply any rules your own session loaded, such as the project's `CLAUDE.md` and any rules files.
-4. Reproduce every finding before you report it: open the file, read the line, and run the code or a test when that is the only way to be sure. Report only what you reproduced. Drop a finding you cannot reproduce.
+3. Check the changed code against the rules below. Also apply any rules your own session loaded, such as the project's `CLAUDE.md` and any rules files. A test that checks behavior the task's objective states is never a finding, even when the task's prompt lists fewer tests or says to write only certain ones. An extra test is a finding only when it covers something the objective does not ask for.
+4. Reproduce every finding before you report it: open the file, read the line, and run the code or a test when that is the only way to be sure. Report only what you reproduced. Drop a finding you cannot reproduce. When a finding is a wrong behavior that no existing test catches, say so in its `why`, so the session that fixes it knows to add a test.
 5. Do not change any code. Do not edit, create, or delete any file except the findings file.
 6. Write your findings to `{findings_file}`, and write nothing else in that file.
 
 ## The findings file
 
-The findings file is a YAML list. Each finding has exactly four fields: `file` (text), `line` (a whole number), `rule` (text, the rule it breaks), and `why` (text, why it matters). When you find nothing, write an empty list: `[]`.
+The findings file is a YAML list. Each finding has exactly four fields: `file` (text), `line` (a whole number), `rule` (text, the rule it breaks), and `why` (text, why it matters). Write every text value in double quotes, and put a backslash before any double quote inside it, because a value that starts with a backtick or holds a colon is not valid YAML unquoted. When you find nothing, write an empty list: `[]`.
 
 ```yaml
-- file: src/example.py
+- file: "src/example.py"
   line: 42
-  rule: Never-nester
-  why: The loop body nests four levels deep, so the happy path is hard to follow.
+  rule: "Never-nester"
+  why: "The loop body nests four levels deep, so the happy path is hard to follow."
 ```
 
 ## The rules
