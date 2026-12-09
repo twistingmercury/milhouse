@@ -1,7 +1,7 @@
 ---
-version: 21
-date: 2026-11-19
-notes: "The tool is renamed to milhouse (ADR-041). Earlier: The System Model table lists milhouse.review (ADR-036). Earlier: The System Model row for milhouse.skillinstall describes the startup sync, and the step 2 row drops `--install-skill` (ADR-035). Earlier: The System Model row for milhouse.skillinstall says it copies every bundled skill (ADR-033). Earlier: The System Model table lists milhouse.config (ADR-031) and milhouse.sandboxes (ADR-032). Earlier: The core concept diagram names the sandbox settings JSON as a file from ~/.local/milhouse/sandboxes/ or --sandbox-settings, not the run folder (ADR-032). Earlier: The loop description names a task's own actions, run before the shared ones (ADR-029). Earlier: Documents ADR-026: the task file holds after_task and after_run actions instead of gates, and a commit is an action, so the introduction, the diagram, the loop description, and the engine row say so; the view's commit setting is gone. Earlier: The view's commit setting offers none (the default), per task, and after all; the introduction and the roadmap say so (ADR-024). Earlier: the overview names the --commit task and run modes (ADR-024). Earlier: the System Model table is re-padded so its columns line up; no content changed. Earlier: the plain package line says output is shown and recorded (ADR-023). Earlier: drops the drop-in compatibility claim (ADR-022). The agent is a separate program that uses milhouse as a tool; milhouse embeds no agent framework (ADR-022)."
+version: 22
+date: 2026-12-08
+notes: "Pruned the notes to this update. The history of earlier changes is in git."
 ---
 
 # milhouse — Architecture Overview
