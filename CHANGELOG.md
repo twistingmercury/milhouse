@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     filed.
   - The status line counts a reviewed task's actions per pass.
   - Review sessions get the run folder as an added directory.
+  - A task remediation adds a test for each wrong behavior it fixes, even when
+    the task limits which tests to write. A task review never reports a test of
+    behavior the task asks for, so a later round does not remove it.
+  - The review prompt asks for double-quoted text values in the findings file,
+    so a value that starts with a backtick no longer makes the file invalid
+    YAML and fails the task.
+  - Filing issues needs `gh`, installed and logged in. milhouse does not check
+    for it at startup.
 - A stale v0.6.x placeholder prompt in `~/.local/milhouse/prompts` is replaced
   on the next real run. A prompt you edited is never touched.
 

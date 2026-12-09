@@ -25,7 +25,8 @@
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/) and the `claude` CLI on your PATH.
+You need [uv](https://docs.astral.sh/uv/) and the `claude` CLI on your PATH. Task review
+also needs the [GitHub CLI](https://cli.github.com/) (`gh`), logged in.
 
 ```sh
 uv tool install milhouse
@@ -57,6 +58,7 @@ Everything a user needs lives in the [wiki](https://github.com/twistingmercury/m
 | Make a first run                           | [Your first run](https://github.com/twistingmercury/milhouse/wiki/Your-first-run)                           |
 | Write a task file                          | [Write a task file](https://github.com/twistingmercury/milhouse/wiki/Write-a-task-file)                     |
 | Run commands around tasks (tests, commits) | [Actions](https://github.com/twistingmercury/milhouse/wiki/Actions)                                         |
+| Have a task's work reviewed and fixed      | [Task review](https://github.com/twistingmercury/milhouse/wiki/Task-review)                                 |
 | Choose what sessions may touch             | [Permissions and the sandbox](https://github.com/twistingmercury/milhouse/wiki/Permissions-and-the-sandbox) |
 | Use the full-screen view                   | [Reading the screen](https://github.com/twistingmercury/milhouse/wiki/Reading-the-screen)                   |
 | Script it, read the logs and exit codes    | [Plain mode and the run log](https://github.com/twistingmercury/milhouse/wiki/Plain-mode-and-the-run-log)   |
