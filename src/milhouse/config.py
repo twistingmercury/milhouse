@@ -36,6 +36,16 @@ _PROMPTS_KEYS = ("task_review", "task_remediation")
 _TASK_REVIEW_KEYS = ("prompt", "max_task_review_rounds")
 _TASK_REMEDIATION_KEYS = ("prompt",)
 
+# The marker every review and remediation prompt needs, where the findings file's path goes.
+_FINDINGS_MARKER = "{findings_file}"
+
+# The exact placeholders v0.6.0 and v0.6.1 shipped. A prompt file equal to one of
+# them was never edited, so a real run replaces it with the current shipped copy.
+_OLD_REVIEW_PLACEHOLDER = (
+    "The task review plan replaces this placeholder with the real task review prompt.\n"
+)
+_OLD_REMEDIATION_PLACEHOLDER = "The task review plan replaces this placeholder with the real task remediation prompt.\n"
+
 
 @dataclass(frozen=True)
 class SandboxDefault:
@@ -53,6 +63,15 @@ class Config:
     task_review_prompt: str
     task_review_max_rounds: int
     task_remediation_prompt: str
+
+
+@dataclass(frozen=True)
+class ReviewSettings:
+    """What a task review needs from the config: both prompt texts and the round cap."""
+
+    review_prompt: str
+    remediation_prompt: str
+    max_rounds: int
 
 
 def config_dir(home: Path | None = None) -> Path:
@@ -143,6 +162,113 @@ def load(home: Path | None = None, dry_run: bool = False) -> Config:
     folder = config_dir(home)
     _refuse_unless_folder_exists(folder)
     return _read_folder(folder, dry_run)
+
+
+def review_settings(config: Config, dry_run: bool = False) -> ReviewSettings:
+    """Read both prompt files, so a bad one fails at startup, not hours into a run.
+
+    A prompt with no {findings_file} marker is refused, naming the file. A dry
+    run accepts a v0.6.x placeholder, since a real run would replace it first.
+    """
+    review_prompt = _read_prompt(config.task_review_prompt)
+    remediation_prompt = _read_prompt(config.task_remediation_prompt)
+    _refuse_without_marker(
+        config.task_review_prompt, review_prompt, _OLD_REVIEW_PLACEHOLDER, dry_run
+    )
+    _refuse_without_marker(
+        config.task_remediation_prompt,
+        remediation_prompt,
+        _OLD_REMEDIATION_PLACEHOLDER,
+        dry_run,
+    )
+    return ReviewSettings(
+        review_prompt=review_prompt,
+        remediation_prompt=remediation_prompt,
+        max_rounds=config.task_review_max_rounds,
+    )
+
+
+def refresh_placeholder_prompts(config: Config) -> list[Path]:
+    """Replace each prompt file that is still a v0.6.x placeholder; return the paths replaced.
+
+    A file that differs from the placeholder by even one byte was edited by
+    the user and is left alone.
+    """
+    replaced: list[Path] = []
+    pairs = (
+        (config.task_review_prompt, _OLD_REVIEW_PLACEHOLDER, "task_review.md"),
+        (
+            config.task_remediation_prompt,
+            _OLD_REMEDIATION_PLACEHOLDER,
+            "task_remediation.md",
+        ),
+    )
+    for prompt_path, placeholder, shipped_name in pairs:
+        path = Path(prompt_path)
+        if _is_placeholder(path, placeholder):
+            _replace_with_shipped(path, shipped_name)
+            replaced.append(path)
+
+    return replaced
+
+
+def _is_placeholder(path: Path, placeholder: str) -> bool:
+    """True when the file's bytes are exactly the placeholder; an unreadable file is not."""
+    try:
+        return path.read_bytes() == placeholder.encode("utf-8")
+    except OSError:
+        return False
+
+
+def _replace_with_shipped(path: Path, shipped_name: str) -> None:
+    """Write the shipped prompt over the file in one step, so a stop never leaves half of it."""
+    shipped = files("milhouse") / "defaults" / "prompts" / shipped_name
+    # Replacing a symlink would swap the link for a plain file, so the real
+    # file is the one that gets replaced, and the staged copy sits beside it.
+    target = path.resolve()
+    staging = target.with_name(f".{target.name}.milhouse-new")
+    try:
+        staging.write_bytes(shipped.read_bytes())
+        shutil.copymode(target, staging)
+        staging.replace(target)
+    except OSError as error:
+        _remove_staging(staging)
+        raise RefusedError(
+            CONFIG_UNWRITABLE, f"cannot replace {path}: {error.strerror or error}"
+        ) from error
+
+
+def _remove_staging(staging: Path) -> None:
+    """Remove the staged file; a failure here must not hide the refusal that follows."""
+    try:
+        staging.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def _refuse_without_marker(
+    prompt_path: str, text: str, placeholder: str, dry_run: bool
+) -> None:
+    """Refuse a prompt with no {findings_file} marker, unless a dry run sees a placeholder."""
+    if _FINDINGS_MARKER in text:
+        return
+
+    if dry_run and text == placeholder:
+        return
+
+    raise RefusedError(
+        INVALID_CONFIG, f"{prompt_path} has no {_FINDINGS_MARKER} marker"
+    )
+
+
+def _read_prompt(prompt_path: str) -> str:
+    """Return a prompt file's text, refusing one that cannot be read, naming the file."""
+    try:
+        return Path(prompt_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise RefusedError(
+            INVALID_CONFIG, f"{prompt_path} cannot be read: {error}"
+        ) from error
 
 
 def create_folder(home: Path | None = None) -> None:

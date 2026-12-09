@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from milhouse import tasks
+from milhouse.config import ReviewSettings
 from milhouse.engine import loop
 from milhouse.engine.frontend import FrontEnd
 from milhouse.engine.sandbox import bypass_args
@@ -99,6 +100,18 @@ def without_session_id(argv: list[str]) -> list[str]:
     return argv[:-2]
 
 
+def script_fake_claude(
+    monkeypatch: pytest.MonkeyPatch, folder: Path, steps: list[dict[str, str]]
+) -> None:
+    """Give every fake claude call its own step: call n runs with steps[n - 1] as extra environment.
+
+    A call past the last step fails, so a session the test did not expect shows up.
+    """
+    script = folder / "fakeclaude-script.json"
+    script.write_text(json.dumps(steps), encoding="utf-8")
+    monkeypatch.setenv("FAKECLAUDE_SCRIPT", str(script))
+
+
 def fake_claude_records(path: Path) -> list[dict[str, Any]]:
     """Every fake claude call so far, in order; none when it was never started."""
     if not path.exists():
@@ -131,6 +144,8 @@ async def run_loop(
     session_args: list[str] | None = None,
     front_end: FrontEnd | None = None,
     stop: Stop | None = None,
+    review: ReviewSettings | None = None,
+    run_folder: Path | None = None,
 ) -> None:
     """Run the loop on task_list, with the plain front end unless front_end is given."""
     options = loop.RunOptions(
@@ -139,6 +154,8 @@ async def run_loop(
         session_args=bypass_args() if session_args is None else session_args,
         stop=stop or Stop(),
         log_dir=str(tasks_file.parent / "logs"),
+        review=review,
+        run_folder="" if run_folder is None else str(run_folder),
     )
     await loop.run(
         task_list, options, PlainFrontEnd() if front_end is None else front_end

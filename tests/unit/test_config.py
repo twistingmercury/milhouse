@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import stat
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from helpers import chmodded
 
 from milhouse.config import (
     Config,
+    ReviewSettings,
     SandboxDefault,
     config_dir,
     config_folder_exists,
@@ -17,6 +19,8 @@ from milhouse.config import (
     default_file_names,
     load,
     parse,
+    refresh_placeholder_prompts,
+    review_settings,
 )
 from milhouse.errors import (
     CONFIG_SETUP_MISSING,
@@ -51,6 +55,17 @@ defaults:
 """
 
 
+# Prompts that carry the marker every review prompt needs.
+REVIEW_TEXT = "review {findings_file}"
+FIX_TEXT = "fix {findings_file}"
+
+# The exact placeholders v0.6.0 and v0.6.1 shipped.
+OLD_REVIEW_PLACEHOLDER = (
+    "The task review plan replaces this placeholder with the real task review prompt.\n"
+)
+OLD_REMEDIATION_PLACEHOLDER = "The task review plan replaces this placeholder with the real task remediation prompt.\n"
+
+
 def make_folder(tmp_path: Path) -> Path:
     """Create a config folder holding both prompt files and the shipped sandboxes."""
     folder = tmp_path / "milhouse"
@@ -58,8 +73,8 @@ def make_folder(tmp_path: Path) -> Path:
     (folder / "sandboxes").mkdir()
     (folder / "sandboxes" / "tight.json").write_text("{}", encoding="utf-8")
     (folder / "sandboxes" / "large.json").write_text("{}", encoding="utf-8")
-    (folder / "prompts" / "task_review.md").write_text("review", encoding="utf-8")
-    (folder / "prompts" / "task_remediation.md").write_text("fix", encoding="utf-8")
+    (folder / "prompts" / "task_review.md").write_text(REVIEW_TEXT, encoding="utf-8")
+    (folder / "prompts" / "task_remediation.md").write_text(FIX_TEXT, encoding="utf-8")
     return folder
 
 
@@ -764,3 +779,152 @@ def test_an_unreadable_prompt_file_is_refused_at_startup(tmp_path: Path) -> None
     assert "config.yaml" in message
     assert "defaults.prompts.task_review.prompt" in message
     assert str(prompt) in message
+
+
+def test_review_settings_reads_both_prompt_files(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    text = replace("max_task_review_rounds: 1", "max_task_review_rounds: 3")
+    config = parse(text, folder)
+
+    settings = review_settings(config)
+
+    assert settings == ReviewSettings(
+        review_prompt=REVIEW_TEXT, remediation_prompt=FIX_TEXT, max_rounds=3
+    )
+
+
+@pytest.mark.parametrize("name", ["task_review.md", "task_remediation.md"])
+def test_review_settings_names_an_unreadable_prompt(tmp_path: Path, name: str) -> None:
+    folder = make_folder(tmp_path)
+    config = parse(DOCUMENTED, folder)
+    prompt = folder / "prompts" / name
+    # A link to itself cannot be opened, even by root, who ignores file modes.
+    prompt.unlink()
+    prompt.symlink_to(prompt)
+
+    with pytest.raises(RefusedError) as caught:
+        review_settings(config)
+
+    assert caught.value.reason == INVALID_CONFIG
+    assert str(prompt) in str(caught.value)
+
+
+def shipped_prompt(name: str) -> str:
+    source = (
+        Path(__file__).parents[2] / "src" / "milhouse" / "defaults" / "prompts" / name
+    )
+    return source.read_text(encoding="utf-8")
+
+
+def test_placeholder_prompts_are_replaced_by_the_shipped_copies(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    remediation = folder / "prompts" / "task_remediation.md"
+    review.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+    remediation.write_text(OLD_REMEDIATION_PLACEHOLDER, encoding="utf-8")
+    config = parse(DOCUMENTED, folder)
+
+    replaced = refresh_placeholder_prompts(config)
+
+    assert replaced == [review, remediation]
+    assert review.read_text(encoding="utf-8") == shipped_prompt("task_review.md")
+    assert remediation.read_text(encoding="utf-8") == shipped_prompt(
+        "task_remediation.md"
+    )
+
+
+def test_an_edited_prompt_is_never_replaced(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    edited = OLD_REVIEW_PLACEHOLDER + " "
+    review.write_text(edited, encoding="utf-8")
+    config = parse(DOCUMENTED, folder)
+
+    replaced = refresh_placeholder_prompts(config)
+
+    assert replaced == []
+    assert review.read_text(encoding="utf-8") == edited
+
+
+def test_prompt_without_the_marker_is_refused(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    prompt = folder / "prompts" / "task_remediation.md"
+    prompt.write_text("no marker here", encoding="utf-8")
+    config = parse(DOCUMENTED, folder)
+
+    with pytest.raises(RefusedError) as caught:
+        review_settings(config)
+
+    assert caught.value.reason == INVALID_CONFIG
+    assert str(prompt) in str(caught.value)
+    assert "{findings_file}" in str(caught.value)
+
+
+def test_dry_run_accepts_a_placeholder_prompt(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    review.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+    config = parse(DOCUMENTED, folder)
+
+    settings = review_settings(config, dry_run=True)
+
+    assert settings.review_prompt == OLD_REVIEW_PLACEHOLDER
+    with pytest.raises(RefusedError):
+        review_settings(config)
+
+
+def test_prompt_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    prompt = folder / "prompts" / "task_review.md"
+    prompt.write_bytes(b"\xff\xfe {findings_file}")
+    config = parse(DOCUMENTED, folder)
+
+    with pytest.raises(RefusedError) as caught:
+        review_settings(config, dry_run=True)
+
+    assert str(prompt) in str(caught.value)
+
+
+def test_refresh_keeps_a_symlinked_prompt_a_symlink(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    target = tmp_path / "shared_review.md"
+    target.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+    review.unlink()
+    review.symlink_to(target)
+    config = parse(DOCUMENTED, folder)
+
+    replaced = refresh_placeholder_prompts(config)
+
+    assert replaced == [review]
+    assert review.is_symlink()
+    assert target.read_text(encoding="utf-8") == shipped_prompt("task_review.md")
+
+
+def test_refresh_keeps_the_permission_bits(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    review.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+    review.chmod(0o640)
+    config = parse(DOCUMENTED, folder)
+
+    refresh_placeholder_prompts(config)
+
+    assert review.read_text(encoding="utf-8") == shipped_prompt("task_review.md")
+    assert stat.S_IMODE(review.stat().st_mode) == 0o640
+
+
+def test_refresh_refuses_when_the_staging_path_is_a_directory(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    review = folder / "prompts" / "task_review.md"
+    review.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+    staging = folder / "prompts" / ".task_review.md.milhouse-new"
+    staging.mkdir()
+    config = parse(DOCUMENTED, folder)
+
+    with pytest.raises(RefusedError) as caught:
+        refresh_placeholder_prompts(config)
+
+    assert caught.value.reason == CONFIG_UNWRITABLE
+    assert str(review) in str(caught.value)
+    assert review.read_text(encoding="utf-8") == OLD_REVIEW_PLACEHOLDER

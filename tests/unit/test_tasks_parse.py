@@ -116,7 +116,7 @@ def test_parse_tasks_refuses_unknown_fields() -> None:
 
     assert (
         str(exc.value)
-        == "tasks[0] (id 1): agent: unknown key; a task has only id, name, prompt, state, error, and actions"
+        == "tasks[0] (id 1): agent: unknown key; a task has only id, name, prompt, state, error, actions, and task_review"
     )
 
 
@@ -214,7 +214,7 @@ ERROR_CASES = [
     (
         "unknown shared key",
         _WITH_SHARED.format(" {prompt: p, tone: dry}"),
-        "shared.tone: unknown key; shared has only prompt, after_task, and after_run",
+        "shared.tone: unknown key; shared has only prompt, after_task, after_run, and max_task_review_rounds",
     ),
     (
         "missing shared prompt",
@@ -948,6 +948,21 @@ def test_actions_for_a_task_is_its_own_then_the_shared_ones() -> None:
     assert task_list.actions_for(task_list.tasks[1]) == [shared]
 
 
+def test_own_actions_for_a_task_leave_out_the_shared_ones() -> None:
+    own = Action(command="own")
+    shared = Action(command="shared")
+    task_list = TaskList(
+        shared=Shared(prompt="p", after_task=[shared]),
+        tasks=[
+            Task(id=1, name="A", prompt="a", actions=[own]),
+            Task(id=2, name="B", prompt="b"),
+        ],
+    )
+
+    assert task_list.own_actions_for(task_list.tasks[0]) == [own]
+    assert task_list.own_actions_for(task_list.tasks[1]) == []
+
+
 @pytest.mark.parametrize(
     ("snippet", "want"),
     [
@@ -974,7 +989,7 @@ def test_actions_for_a_task_is_its_own_then_the_shared_ones() -> None:
         ),
         (
             "    action:\n      - action: x\n",
-            "tasks[0] (id 1): action: unknown key; a task has only id, name, prompt, state, error, and actions",
+            "tasks[0] (id 1): action: unknown key; a task has only id, name, prompt, state, error, actions, and task_review",
         ),
     ],
 )
@@ -985,3 +1000,76 @@ def test_bad_task_actions_name_the_task(snippet: str, want: str) -> None:
         tasks.parse_tasks(text)
 
     assert str(exc.value) == want
+
+
+def test_task_review_true_is_read() -> None:
+    got = tasks.parse_tasks(ONE_TASK_PREFIX + "    task_review: true\n")
+
+    assert got.tasks[0].task_review is True
+
+
+@pytest.mark.parametrize(
+    "snippet", ["", "    task_review: false\n"], ids=["absent", "false"]
+)
+def test_task_review_is_off_unless_it_is_true(snippet: str) -> None:
+    got = tasks.parse_tasks(ONE_TASK_PREFIX + snippet)
+
+    assert got.tasks[0].task_review is False
+
+
+@pytest.mark.parametrize("value", ['"yes"', '"true"', "1", "null", "[true]"], ids=str)
+def test_task_review_must_be_a_boolean(value: str) -> None:
+    text = ONE_TASK_PREFIX + f"    task_review: {value}\n"
+
+    with pytest.raises(TaskFileError) as exc:
+        tasks.parse_tasks(text)
+
+    assert str(exc.value) == "tasks[0] (id 1): task_review: must be true or false"
+
+
+def test_task_review_is_checked_before_an_unknown_key() -> None:
+    text = ONE_TASK_PREFIX + "    task_review: 1\n    tone: dry\n"
+
+    with pytest.raises(TaskFileError) as exc:
+        tasks.parse_tasks(text)
+
+    assert "task_review: must be true or false" in str(exc.value)
+
+
+def test_task_review_is_not_a_shared_key() -> None:
+    text = "shared:\n  prompt: p\n  task_review: true\ntasks:\n  - {id: 1, name: a, prompt: p}\n"
+
+    with pytest.raises(TaskFileError) as exc:
+        tasks.parse_tasks(text)
+
+    assert str(exc.value).startswith("shared.task_review: unknown key")
+
+
+def test_max_task_review_rounds_is_read() -> None:
+    text = "shared:\n  prompt: p\n  max_task_review_rounds: 3\ntasks:\n  - {id: 1, name: a, prompt: p}\n"
+
+    got = tasks.parse_tasks(text)
+
+    assert got.shared.max_task_review_rounds == 3
+
+
+def test_max_task_review_rounds_is_none_when_absent() -> None:
+    got = tasks.parse_tasks(VALID)
+
+    assert got.shared.max_task_review_rounds is None
+
+
+@pytest.mark.parametrize("value", ["0", "-1", '"2"', "true", "2.0", "null", "[2]"])
+def test_max_task_review_rounds_below_one_is_refused(value: str) -> None:
+    text = (
+        f"shared:\n  prompt: p\n  max_task_review_rounds: {value}\n"
+        "tasks:\n  - {id: 1, name: a, prompt: p}\n"
+    )
+
+    with pytest.raises(TaskFileError) as exc:
+        tasks.parse_tasks(text)
+
+    assert (
+        str(exc.value)
+        == "shared.max_task_review_rounds: must be a whole number of at least 1"
+    )

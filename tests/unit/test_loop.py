@@ -2,8 +2,10 @@
 
 import asyncio
 import contextlib
+import os
 import signal
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,12 +16,15 @@ from helpers import (
     fake_claude_records,
     run_loop,
     saved_tasks,
+    script_fake_claude,
     without_session_id,
     write_file,
 )
 
 from milhouse import tasks
+from milhouse.config import ReviewSettings
 from milhouse.engine import loop
+from milhouse.engine.frontend import SessionResult
 from milhouse.engine.result import RESULT_REQUEST
 from milhouse.engine.sandbox import bypass_args
 from milhouse.engine.stop import Stop
@@ -37,6 +42,8 @@ from milhouse.tasks import (
     COMPLETED,
     FAILED,
     PENDING,
+    Action,
+    Finding,
     RunResult,
     Shared,
     Task,
@@ -1009,3 +1016,826 @@ async def test_a_stop_ends_stopped_with_the_signals_exit(
         )
 
     assert front_end.endings == [(RunResult.STOPPED, exit_code)]
+
+
+# The task review: the prompts are short and carry a marker each, so a test can
+# tell from a session's stdin which kind of session it was.
+REVIEW_SETTINGS = ReviewSettings(
+    review_prompt="REVIEW PROMPT: write the findings to {findings_file}",
+    remediation_prompt="REMEDIATION PROMPT: fix the findings in {findings_file}",
+    max_rounds=1,
+)
+OPEN_FINDING_YAML = (
+    "- {file: a.py, line: 3, rule: Never-nester, why: nests four deep}\n"
+)
+OPEN_FINDING = Finding(file="a.py", line=3, rule="Never-nester", why="nests four deep")
+FAILED_LINE = '{"state":"failed","error":"could not read the diff"}'
+
+# One step of the fake claude's script per session. An empty step is a session
+# that just completes; the others also write the findings file the prompt names.
+PLAIN_SESSION: dict[str, str] = {}
+REVIEW_WITH_FINDING = {"FAKECLAUDE_FINDINGS": OPEN_FINDING_YAML}
+CLEAN_REVIEW = {"FAKECLAUDE_FINDINGS": "[]\n"}
+
+
+class _ReviewFrontEnd(PlainFrontEnd):
+    """The plain front end that notes, in order, every session, action, and review step."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[str] = []
+        self.steps: list[tuple[str, int, str | None, int]] = []
+
+    async def run_session(
+        self, task: Task, argv: Sequence[str], stdin_text: str
+    ) -> SessionResult:
+        self.events.append(_session_kind(stdin_text))
+        return await super().run_session(task, argv, stdin_text)
+
+    async def run_action(
+        self, task: Task, action: Action, env: Mapping[str, str]
+    ) -> str | None:
+        self.events.append(f"action {action.command}")
+        return await super().run_action(task, action, env)
+
+    def review_step_finished(
+        self,
+        task: Task,
+        kind: str,
+        round: int,
+        error: str | None,
+        findings: int,
+        seconds: float,
+    ) -> None:
+        self.steps.append((kind, round, error, findings))
+        super().review_step_finished(task, kind, round, error, findings, seconds)
+
+
+def _session_kind(stdin_text: str) -> str:
+    """Name a session from what it was sent: task, review, final review, remediation, or a follow-up."""
+    if stdin_text == f"{RESULT_REQUEST}\n":
+        return "follow-up"
+
+    if "REMEDIATION PROMPT" in stdin_text:
+        return "remediation"
+
+    if "-final.yaml" in stdin_text:
+        return "final review"
+
+    if "REVIEW PROMPT" in stdin_text:
+        return "review"
+
+    return "task"
+
+
+def _reviewed_task_list(
+    own: list[Action] | None = None,
+    after_task: list[Action] | None = None,
+    shared_cap: int | None = None,
+) -> TaskList:
+    task = Task(id=1, name="Only", prompt="p", task_review=True, actions=own or [])
+    shared = Shared(
+        prompt="shared", after_task=after_task, max_task_review_rounds=shared_cap
+    )
+    return TaskList(shared=shared, tasks=[task])
+
+
+def _findings_path(tmp_path: Path, name: str) -> Path:
+    """Where the loop puts a review's findings file: `round1`, `final`, and so on."""
+    return tmp_path / "run" / f"findings-task1-{name}.yaml"
+
+
+def _saved_states(tmp_path: Path) -> list[tuple[str, str]]:
+    """The state and error of every task in the saved task file."""
+    saved = saved_tasks(tmp_path / "tasks.yaml")
+    return [(task.state, task.error) for task in saved.tasks]
+
+
+async def _run_reviewed(
+    tmp_path: Path,
+    task_list: TaskList,
+    front_end: PlainFrontEnd,
+    max_rounds: int = 1,
+) -> None:
+    """Run the loop with the task review on and the run's folder at tmp_path / run."""
+    (tmp_path / "run").mkdir(exist_ok=True)
+    await run_loop(
+        task_list,
+        tmp_path / "tasks.yaml",
+        front_end=front_end,
+        review=replace(REVIEW_SETTINGS, max_rounds=max_rounds),
+        run_folder=tmp_path / "run",
+    )
+
+
+async def test_clean_review_completes_with_no_remediation(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, CLEAN_REVIEW])
+    task_list = _reviewed_task_list()
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, task_list, front_end)
+
+    calls = fake_claude_records(record)
+    findings_path = _findings_path(tmp_path, "round1")
+    task = task_list.tasks[0]
+    assert front_end.events == ["task", "review"]
+    assert calls[1]["stdin"] == (
+        f"REVIEW PROMPT: write the findings to {findings_path}\n\n{task.text()}\n"
+    )
+    assert front_end.steps == [("review", 1, None, 0)]
+    assert _saved_states(tmp_path) == [(COMPLETED, "")]
+
+
+async def test_review_session_gets_the_run_folder_as_an_added_dir(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, CLEAN_REVIEW])
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    review_argv = fake_claude_records(record)[1]["argv"]
+    # --add-dir takes a list, so it is the last flag and the folder is the last word.
+    assert review_argv[-2:] == ["--add-dir", str(tmp_path / "run")]
+
+
+async def test_resume_retry_of_a_review_keeps_the_added_dir(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dropped_result_line = {"FAKECLAUDE_FINDINGS": "[]\n", "FAKECLAUDE_OUTPUT": ""}
+    script_fake_claude(
+        monkeypatch, tmp_path, [PLAIN_SESSION, dropped_result_line, PLAIN_SESSION]
+    )
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    calls = fake_claude_records(record)
+    assert len(calls) == 3
+    review_argv = calls[1]["argv"]
+    resume_argv = calls[2]["argv"]
+    assert "--session-id" in review_argv
+    assert "--resume" in resume_argv
+    assert resume_argv[-2:] == ["--add-dir", str(tmp_path / "run")]
+
+
+async def test_remediation_session_gets_the_run_folder_as_an_added_dir(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, CLEAN_REVIEW]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), front_end, max_rounds=2)
+
+    calls = fake_claude_records(record)
+    assert front_end.events == ["task", "review", "remediation", "review"]
+    run_folder = str(tmp_path / "run")
+    for index in (1, 2, 3):
+        assert calls[index]["argv"][-2:] == ["--add-dir", run_folder]
+
+
+async def test_task_session_argv_is_unchanged(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, CLEAN_REVIEW])
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    task_argv = fake_claude_records(record)[0]["argv"]
+    assert "--add-dir" not in task_argv
+    assert without_session_id(task_argv) == ["--print", *bypass_args()]
+
+
+async def test_findings_then_clean_second_review_stops_early(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, CLEAN_REVIEW]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), front_end, max_rounds=2)
+
+    assert front_end.events == ["task", "review", "remediation", "review"]
+    assert front_end.steps == [
+        ("review", 1, None, 1),
+        ("remediation", 1, None, 1),
+        ("review", 2, None, 0),
+    ]
+    assert _findings_path(tmp_path, "round1").exists()
+    assert _findings_path(tmp_path, "round2").exists()
+    assert not _findings_path(tmp_path, "final").exists()
+
+
+async def test_session_order_with_one_round(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    own = [Action(command="echo own")]
+    after_task = [Action(command="echo shared")]
+    task_list = _reviewed_task_list(own, after_task)
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, task_list, front_end)
+
+    calls = fake_claude_records(record)
+    assert [_session_kind(call["stdin"]) for call in calls] == [
+        "task",
+        "review",
+        "remediation",
+        "final review",
+    ]
+    round_one = str(_findings_path(tmp_path, "round1"))
+    final = str(_findings_path(tmp_path, "final"))
+    assert round_one in calls[1]["stdin"]
+    assert round_one in calls[2]["stdin"]
+    assert final in calls[3]["stdin"]
+    # The task's own actions run before the first review and after the
+    # remediation; the shared ones once, after the last review.
+    assert front_end.events == [
+        "task",
+        "action echo own",
+        "review",
+        "remediation",
+        "action echo own",
+        "final review",
+        "action echo shared",
+    ]
+    assert front_end.steps == [
+        ("review", 1, None, 1),
+        ("remediation", 1, None, 1),
+        ("final review", 2, None, 1),
+    ]
+
+
+async def test_shared_cap_overrides_the_config_cap(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [
+        PLAIN_SESSION,
+        REVIEW_WITH_FINDING,
+        PLAIN_SESSION,
+        REVIEW_WITH_FINDING,
+        PLAIN_SESSION,
+        REVIEW_WITH_FINDING,
+    ]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    task_list = _reviewed_task_list(shared_cap=2)
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, task_list, front_end, max_rounds=1)
+
+    assert front_end.events == [
+        "task",
+        "review",
+        "remediation",
+        "review",
+        "remediation",
+        "final review",
+    ]
+    assert front_end.steps == [
+        ("review", 1, None, 1),
+        ("remediation", 1, None, 1),
+        ("review", 2, None, 1),
+        ("remediation", 2, None, 1),
+        ("final review", 3, None, 1),
+    ]
+
+
+async def test_shared_cap_below_the_config_cap(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    task_list = _reviewed_task_list(shared_cap=1)
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(tmp_path, task_list, front_end, max_rounds=3)
+
+    assert front_end.events == ["task", "review", "remediation", "final review"]
+    assert front_end.steps == [
+        ("review", 1, None, 1),
+        ("remediation", 1, None, 1),
+        ("final review", 2, None, 1),
+    ]
+
+
+async def test_after_task_runs_once_after_the_last_review(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, CLEAN_REVIEW]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    own = [Action(command="echo own")]
+    after_task = [Action(command="echo shared")]
+    front_end = _ReviewFrontEnd()
+
+    await _run_reviewed(
+        tmp_path, _reviewed_task_list(own, after_task), front_end, max_rounds=2
+    )
+
+    assert front_end.events == [
+        "task",
+        "action echo own",
+        "review",
+        "remediation",
+        "action echo own",
+        "review",
+        "action echo shared",
+    ]
+
+
+async def test_remediation_prompt_holds_only_the_findings(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_reply = f"TASK-SUMMARY all done\n{COMPLETED_LINE}"
+    review_reply = f"REVIEW-PRAISE looks good\n{COMPLETED_LINE}"
+    steps = [
+        {"FAKECLAUDE_OUTPUT": task_reply},
+        {**REVIEW_WITH_FINDING, "FAKECLAUDE_OUTPUT": review_reply},
+        PLAIN_SESSION,
+        CLEAN_REVIEW,
+    ]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    task_list = _reviewed_task_list()
+
+    await _run_reviewed(tmp_path, task_list, _ReviewFrontEnd(), max_rounds=2)
+
+    remediation = fake_claude_records(record)[2]["stdin"]
+    findings_path = _findings_path(tmp_path, "round1")
+    task = task_list.tasks[0]
+    assert findings_path.exists()
+    assert remediation == (
+        f"REMEDIATION PROMPT: fix the findings in {findings_path}\n\n{task.text()}\n"
+    )
+    assert "TASK-SUMMARY" not in remediation
+    assert "REVIEW-PRAISE" not in remediation
+    assert "shared" not in remediation
+
+
+async def test_review_reporting_failed_fails_the_task(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The findings file is valid and clean; the failed result line still wins.
+    failed_review = {**CLEAN_REVIEW, "FAKECLAUDE_OUTPUT": FAILED_LINE}
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, failed_review])
+    front_end = _ReviewFrontEnd()
+
+    with pytest.raises(RunError, match="could not read the diff"):
+        await _run_reviewed(tmp_path, _reviewed_task_list(), front_end)
+
+    assert front_end.steps == [("review", 1, "could not read the diff", 0)]
+    assert _saved_states(tmp_path) == [(FAILED, "could not read the diff")]
+
+
+@pytest.mark.parametrize(
+    ("steps", "want_error"),
+    [
+        pytest.param(
+            [{**CLEAN_REVIEW, "FAKECLAUDE_EXIT_CODE": "3"}],
+            "exit status 3",
+            id="exits non-zero",
+        ),
+        pytest.param(
+            [{**CLEAN_REVIEW, "FAKECLAUDE_OUTPUT": ""}, {"FAKECLAUDE_OUTPUT": ""}],
+            "wrote no result line",
+            id="no result line even after the follow-up",
+        ),
+    ],
+)
+async def test_review_that_exits_badly_or_drops_its_result_line_fails_the_task(
+    record: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[dict[str, str]],
+    want_error: str,
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, *steps])
+    front_end = _ReviewFrontEnd()
+
+    with pytest.raises(RunError, match=want_error):
+        await _run_reviewed(tmp_path, _reviewed_task_list(), front_end)
+
+    [(state, error)] = _saved_states(tmp_path)
+    assert state == FAILED
+    assert want_error in error
+    assert "remediation" not in front_end.events
+
+
+@pytest.mark.parametrize(
+    ("remediation", "want_error"),
+    [
+        pytest.param(
+            [{"FAKECLAUDE_OUTPUT": FAILED_LINE}],
+            "could not read the diff",
+            id="reports failed",
+        ),
+        pytest.param(
+            [{"FAKECLAUDE_EXIT_CODE": "3"}], "exit status 3", id="exits non-zero"
+        ),
+        pytest.param(
+            [{"FAKECLAUDE_OUTPUT": ""}, {"FAKECLAUDE_OUTPUT": ""}],
+            "wrote no result line",
+            id="no result line even after the follow-up",
+        ),
+    ],
+)
+async def test_remediation_that_fails_fails_the_task_with_no_more_work(
+    record: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remediation: list[dict[str, str]],
+    want_error: str,
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, *remediation]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    task_list = _reviewed_task_list([Action(command="echo own")])
+    front_end = _ReviewFrontEnd()
+
+    with pytest.raises(RunError, match=want_error):
+        await _run_reviewed(tmp_path, task_list, front_end, max_rounds=2)
+
+    # The own actions ran once, before the review, and nothing followed the
+    # failure; a follow-up that asked for the result line is part of the remediation.
+    sessions_and_actions = [e for e in front_end.events if e != "follow-up"]
+    assert sessions_and_actions == ["task", "action echo own", "review", "remediation"]
+    [(state, error)] = _saved_states(tmp_path)
+    assert state == FAILED
+    assert want_error in error
+
+
+UNUSABLE_FINDINGS = {
+    "no file written": None,
+    "empty file": "",
+    "invalid yaml": "- {file: a.py\n",
+    "top level is a mapping": "file: a.py\nline: 1\nrule: r\nwhy: w\n",
+    "line is a string": "- {file: a.py, line: '3', rule: r, why: w}\n",
+    "a field is missing": "- {file: a.py, line: 3, rule: r}\n",
+    "an extra field": "- {file: a.py, line: 3, rule: r, why: w, extra: x}\n",
+}
+
+
+@pytest.mark.parametrize(
+    "findings", UNUSABLE_FINDINGS.values(), ids=UNUSABLE_FINDINGS.keys()
+)
+async def test_unparseable_findings_file_fails_the_task(
+    record: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    findings: str | None,
+) -> None:
+    review = PLAIN_SESSION if findings is None else {"FAKECLAUDE_FINDINGS": findings}
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, review])
+    front_end = _ReviewFrontEnd()
+    findings_path = str(_findings_path(tmp_path, "round1"))
+
+    with pytest.raises(RunError, match="findings file"):
+        await _run_reviewed(tmp_path, _reviewed_task_list(), front_end)
+
+    # The reason is in the saved error and in the review step's own record.
+    [(state, saved_error)] = _saved_states(tmp_path)
+    assert state == FAILED
+    assert findings_path in saved_error
+    [(kind, _, step_error, _)] = front_end.steps
+    assert kind == "review"
+    assert step_error is not None
+    assert findings_path in step_error
+    assert front_end.events == ["task", "review"]
+
+
+async def test_unusable_findings_file_from_the_final_review_fails_the_task(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, PLAIN_SESSION]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+
+    with pytest.raises(RunError, match="findings-task1-final.yaml"):
+        await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    [(state, _)] = _saved_states(tmp_path)
+    assert state == FAILED
+
+
+async def test_actions_failing_after_remediation_fails_the_task(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    # Passes the first time it runs and fails every time after.
+    marker = tmp_path / "ran-once"
+    once = Action(command=f"test ! -e '{marker}' && touch '{marker}'")
+    front_end = _ReviewFrontEnd()
+
+    with pytest.raises(RunError, match="failed: exit status 1"):
+        await _run_reviewed(
+            tmp_path, _reviewed_task_list([once]), front_end, max_rounds=2
+        )
+
+    # Two rounds were allowed, and still no second review came.
+    assert front_end.events == [
+        "task",
+        f"action {once.command}",
+        "review",
+        "remediation",
+        f"action {once.command}",
+    ]
+    assert len(fake_claude_records(record)) == 3
+    [(state, error)] = _saved_states(tmp_path)
+    assert state == FAILED
+    assert "action" in error
+
+
+async def test_actions_failing_before_the_review_skip_the_review(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION])
+    task_list = _reviewed_task_list([Action(command="false")])
+    front_end = _ReviewFrontEnd()
+
+    with pytest.raises(RunError, match="action"):
+        await _run_reviewed(tmp_path, task_list, front_end)
+
+    assert front_end.events == ["task", "action false"]
+    assert front_end.steps == []
+
+
+async def test_after_task_failing_fails_the_reviewed_task(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, CLEAN_REVIEW])
+    task_list = _reviewed_task_list(after_task=[Action(command="false")])
+    front_end = _ReviewFrontEnd()
+
+    with pytest.raises(RunError, match="action"):
+        await _run_reviewed(tmp_path, task_list, front_end)
+
+    assert front_end.events == ["task", "review", "action false"]
+    [(state, _)] = _saved_states(tmp_path)
+    assert state == FAILED
+
+
+async def test_task_without_opt_in_runs_one_actions_call(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lists: list[list[str]] = []
+    real_run_actions = loop.run_actions
+
+    async def counting_run_actions(
+        task: Task,
+        actions: Sequence[Action],
+        override: str,
+        front_end: PlainFrontEnd,
+        env: Mapping[str, str],
+    ) -> tuple[str, str]:
+        lists.append([action.command for action in actions])
+        return await real_run_actions(task, actions, override, front_end, env)
+
+    monkeypatch.setattr(loop, "run_actions", counting_run_actions)
+    task = Task(id=1, name="Only", prompt="p", actions=[Action(command="echo own")])
+    shared = Shared(prompt="shared", after_task=[Action(command="echo shared")])
+    front_end = _ReviewFrontEnd()
+
+    # Review settings are given, as in a real run; the task simply does not opt in.
+    await run_loop(
+        TaskList(shared=shared, tasks=[task]),
+        tmp_path / "tasks.yaml",
+        front_end=front_end,
+        review=REVIEW_SETTINGS,
+        run_folder=tmp_path,
+    )
+
+    assert lists == [["echo own", "echo shared"]]
+    assert front_end.events == ["task", "action echo own", "action echo shared"]
+    assert front_end.steps == []
+    assert len(fake_claude_records(record)) == 1
+
+
+@pytest.mark.parametrize(
+    ("blocked", "steps"),
+    [
+        pytest.param(
+            "REVIEW PROMPT", [PLAIN_SESSION, PLAIN_SESSION], id="during the review"
+        ),
+        pytest.param(
+            "REMEDIATION PROMPT",
+            [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION],
+            id="during the remediation",
+        ),
+    ],
+)
+async def test_stop_during_review_leaves_task_pending(
+    record: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    blocked: str,
+    steps: list[dict[str, str]],
+) -> None:
+    task_list = _reviewed_task_list()
+    tasks.save_tasks(str(tmp_path / "tasks.yaml"), task_list)
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    monkeypatch.setenv("FAKECLAUDE_BLOCK_ON", blocked)
+
+    run = asyncio.ensure_future(_run_reviewed(tmp_path, task_list, _ReviewFrontEnd()))
+    await _wait_until(
+        lambda: len(fake_claude_records(record)) == len(steps),
+        f"fake claude never reached the session that blocks on {blocked}",
+    )
+    error = await cancel_run(run)
+
+    assert "task 1" in str(error)
+    assert _saved_states(tmp_path) == [(PENDING, "")]
+
+
+@pytest.mark.parametrize(
+    ("steps", "want"),
+    [
+        pytest.param([CLEAN_REVIEW], [], id="a clean review"),
+        pytest.param(
+            [REVIEW_WITH_FINDING, PLAIN_SESSION, CLEAN_REVIEW],
+            [],
+            id="clean after a remediation",
+        ),
+        pytest.param(
+            [REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING],
+            [OPEN_FINDING],
+            id="still open after the final review",
+        ),
+    ],
+)
+async def test_review_rounds_return_the_findings_left_open(
+    record: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[dict[str, str]],
+    want: list[Finding],
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    (tmp_path / "run").mkdir()
+    task_list = _reviewed_task_list()
+    options = loop.RunOptions(
+        tasks_file=str(tmp_path / "tasks.yaml"),
+        action_timeout="",
+        session_args=bypass_args(),
+        log_dir=str(tmp_path / "logs"),
+        review=REVIEW_SETTINGS,
+        run_folder=str(tmp_path / "run"),
+    )
+
+    ended, open_findings = await loop._review_rounds(
+        task_list.tasks[0], task_list, options, PlainFrontEnd(), {}
+    )
+
+    assert ended == loop._Outcome(COMPLETED, "")
+    assert open_findings == want
+
+
+async def test_opted_in_task_without_review_settings_fails(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION])
+
+    with pytest.raises(RunError, match="review settings"):
+        await run_loop(_reviewed_task_list(), tmp_path / "tasks.yaml")
+
+    assert len(fake_claude_records(record)) == 1
+
+
+def _fake_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sleep_on_create: bool = False
+) -> Path:
+    """Put a gh on PATH that records its first two arguments and succeeds; return the record file.
+
+    With sleep_on_create, `gh issue create` records itself and then hangs, so a
+    test can stop the run while an issue is being filed.
+    """
+    bin_dir = tmp_path / "ghbin"
+    bin_dir.mkdir()
+    record = tmp_path / "gh-record.log"
+    script = bin_dir / "gh"
+    hang = 'if [ "$2" = create ]; then sleep 30; fi\n' if sleep_on_create else ""
+    script.write_text(
+        "#!/bin/sh\n"
+        'printf "%s %s\\n" "$1" "$2" >> "$GH_RECORD"\n'
+        f"{hang}"
+        "echo https://github.com/example/repo/issues/1\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GH_RECORD", str(record))
+    return record
+
+
+async def test_failed_task_files_no_issues(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    failing_remediation = {"FAKECLAUDE_OUTPUT": FAILED_LINE}
+    script_fake_claude(
+        monkeypatch,
+        tmp_path,
+        [PLAIN_SESSION, REVIEW_WITH_FINDING, failing_remediation],
+    )
+
+    with pytest.raises(RunError):
+        await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    assert not gh_record.exists()
+
+
+async def test_completed_task_with_open_findings_files_them(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    # One round, so the final review lists the finding again.
+    script_fake_claude(
+        monkeypatch,
+        tmp_path,
+        [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING],
+    )
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    assert gh_record.read_text().splitlines() == ["auth status", "issue create"]
+    assert _saved_states(tmp_path) == [(COMPLETED, "")]
+
+
+async def test_every_open_finding_is_filed(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    three_findings = {
+        "FAKECLAUDE_FINDINGS": (
+            "- {file: a.py, line: 1, rule: First rule, why: first reason}\n"
+            "- {file: b.py, line: 2, rule: Second rule, why: second reason}\n"
+            "- {file: c.py, line: 3, rule: Third rule, why: third reason}\n"
+        )
+    }
+    # One round, so the final review lists all three findings again.
+    steps = [PLAIN_SESSION, three_findings, PLAIN_SESSION, three_findings]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    assert gh_record.read_text().splitlines() == ["auth status"] + ["issue create"] * 3
+
+
+async def test_completed_task_with_no_findings_runs_no_gh(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    script_fake_claude(monkeypatch, tmp_path, [PLAIN_SESSION, CLEAN_REVIEW])
+
+    await _run_reviewed(tmp_path, _reviewed_task_list(), _ReviewFrontEnd())
+
+    assert not gh_record.exists()
+
+
+async def test_stop_during_issue_filing_leaves_the_task_completed(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch, sleep_on_create=True)
+    steps = [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING]
+    script_fake_claude(monkeypatch, tmp_path, steps)
+    task_list = _reviewed_task_list()
+    tasks.save_tasks(str(tmp_path / "tasks.yaml"), task_list)
+
+    run = asyncio.ensure_future(_run_reviewed(tmp_path, task_list, _ReviewFrontEnd()))
+    await _wait_until(
+        lambda: gh_record.exists() and "issue create" in gh_record.read_text(),
+        "gh never reached issue create",
+    )
+    error = await cancel_run(run)
+
+    assert str(error) == "task 1: Only: stopped while filing issues"
+    assert _saved_states(tmp_path) == [(COMPLETED, "")]
+
+    # A rerun skips the finished task: no session starts.
+    sessions_before = len(fake_claude_records(record))
+    await _run_reviewed(
+        tmp_path,
+        tasks.parse_tasks((tmp_path / "tasks.yaml").read_text()),
+        PlainFrontEnd(),
+    )
+
+    assert len(fake_claude_records(record)) == sessions_before
+
+
+async def test_failed_after_task_files_no_issues(
+    record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_record = _fake_gh(tmp_path, monkeypatch)
+    # One round, so the final review leaves the finding open.
+    script_fake_claude(
+        monkeypatch,
+        tmp_path,
+        [PLAIN_SESSION, REVIEW_WITH_FINDING, PLAIN_SESSION, REVIEW_WITH_FINDING],
+    )
+    task_list = _reviewed_task_list(after_task=[Action(command="false")])
+
+    with pytest.raises(RunError, match="action"):
+        await _run_reviewed(tmp_path, task_list, _ReviewFrontEnd())
+
+    assert not gh_record.exists()
+    [(state, _)] = _saved_states(tmp_path)
+    assert state == FAILED

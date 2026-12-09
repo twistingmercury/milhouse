@@ -154,7 +154,7 @@ def test_a_run_after_the_setup_leaves_edits_alone(
 ) -> None:
     folder = set_up(home)
     review_prompt = folder / "prompts" / "task_review.md"
-    review_prompt.write_text("my own review prompt\n", encoding="utf-8")
+    review_prompt.write_text("my own review prompt {findings_file}\n", encoding="utf-8")
     config_before = (folder / "config.yaml").read_text(encoding="utf-8")
     write_tasks_yaml(tmp_path, VALID_TASKS_YAML)
 
@@ -162,7 +162,10 @@ def test_a_run_after_the_setup_leaves_edits_alone(
 
     assert res.code == 0, res
     assert res.err == ""
-    assert review_prompt.read_text(encoding="utf-8") == "my own review prompt\n"
+    assert (
+        review_prompt.read_text(encoding="utf-8")
+        == "my own review prompt {findings_file}\n"
+    )
     assert (folder / "config.yaml").read_text(encoding="utf-8") == config_before
 
 

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A task can opt in to a review with `task_review` in `tasks.yaml`. After the
+  task's session and actions pass, milhouse reviews the work, remediates the
+  findings that need a change, and repeats up to the round cap. The final
+  review runs only when the rounds run out with findings still open. Then
+  milhouse files a GitHub issue for each finding still open. `shared.max_task_review_rounds`
+  sets the cap.
+  - A findings file with an unusable line number or a repeated key is
+    refused.
+  - A line number with a leading zero or a non-ASCII digit, and a merge key,
+    are refused too. A number that cannot be read is a findings-file error,
+    not a crash.
+  - The review prompts are checked only when a task opts in.
+  - A symlinked prompt stays a symlink when a placeholder is refreshed.
+  - An issue title is always one line, and `@` mentions in finding text are
+    defused so they don't ping anyone.
+  - A `gh` that exits cleanly but prints no issue URL is reported as not
+    filed.
+  - The status line counts a reviewed task's actions per pass.
+  - Review sessions get the run folder as an added directory.
+  - A task remediation adds a test for each wrong behavior it fixes, even when
+    the task limits which tests to write. A task review never reports a test of
+    behavior the task asks for, so a later round does not remove it.
+  - The review prompt asks for double-quoted text values in the findings file,
+    so a value that starts with a backtick no longer makes the file invalid
+    YAML and fails the task.
+  - Filing issues needs `gh`, installed and logged in. milhouse does not check
+    for it at startup.
+- A stale v0.6.x placeholder prompt in `~/.local/milhouse/prompts` is replaced
+  on the next real run. A prompt you edited is never touched.
+
 ## [0.6.1] - 2026-12-02
 
 ### Added

@@ -8,11 +8,12 @@ from milhouse.engine.actions import first_line
 from milhouse.record.events import (
     Event,
     ActionStarted,
+    ReviewStepFinished,
     RunDone,
     TaskFinished,
     TaskStarted,
 )
-from milhouse.tasks import RUN_SCOPE, Task
+from milhouse.tasks import RUN_SCOPE, Action, Task
 
 SEPARATOR = " · "
 ELLIPSIS = "…"
@@ -53,23 +54,39 @@ class Progress:
                 self._action_number = 0
                 self._start_step("session", now)
             case ActionStarted(task=task, action=action):
-                self._start_step(self._action_label(task, action.command), now)
+                self._start_step(self._action_label(task, action), now)
+            case ReviewStepFinished():
+                # The task's actions run again after a review step, so they count from 1 again.
+                self._action_number = 0
             case TaskFinished():
                 # No step runs between a task's end and the next one's start, so none is shown.
                 self._step = ""
             case RunDone():
                 self._done = True
 
-    def _action_label(self, task: Task, command: str) -> str:
+    def _action_label(self, task: Task, action: Action) -> str:
         """Name an action's step; the run's own actions are not counted against a task's."""
         if task.id == RUN_SCOPE.id:
             self._in_after_run = True
-            return f"{RUN_SCOPE.name}: {first_line(command)}"
+            return f"{RUN_SCOPE.name}: {first_line(action.command)}"
 
         self._action_number += 1
-        # Each task runs its own actions before the shared ones, so "of n" is per task.
-        action_count = len(task.actions) + self._shared_action_count
-        return f"action {self._action_number} of {action_count}: {first_line(command)}"
+        action_count = self._action_count(task, action)
+        return f"action {self._action_number} of {action_count}: {first_line(action.command)}"
+
+    def _action_count(self, task: Task, action: Action) -> int:
+        """The "of n" for an action: what one pass through its own list holds."""
+        if not task.task_review:
+            # Each task runs its own actions before the shared ones, so "of n" is per task.
+            return len(task.actions) + self._shared_action_count
+
+        # A reviewed task runs its own actions and its shared ones in separate
+        # passes, so each is counted against its own list. The events carry the
+        # very objects in task.actions, which is why identity tells them apart.
+        if any(action is own for own in task.actions):
+            return len(task.actions)
+
+        return self._shared_action_count
 
     def text(self, width: int | None = None) -> str:
         """The status line for the current moment, or "" before the first task and after the run.

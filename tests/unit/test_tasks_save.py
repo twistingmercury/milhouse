@@ -440,3 +440,35 @@ def test_save_tasks_writes_after_task_and_after_run(
 
     assert want in _saved(path)
     assert tasks.parse_tasks(_saved(path)).shared == shared
+
+
+def test_task_review_true_is_read_and_saved(tmp_path: Path) -> None:
+    path = tmp_path / "tasks.yaml"
+    task_list = TaskList(
+        shared=SHARED, tasks=[Task(id=1, name="a", prompt="p", task_review=True)]
+    )
+
+    tasks.save_tasks(str(path), task_list)
+
+    assert "    task_review: true\n" in _saved(path)
+    assert tasks.parse_tasks(_saved(path)).tasks[0].task_review is True
+
+
+def test_max_task_review_rounds_is_read_and_saved(tmp_path: Path) -> None:
+    path = tmp_path / "tasks.yaml"
+    shared = Shared(prompt="p", max_task_review_rounds=2)
+    task_list = TaskList(shared=shared, tasks=[Task(id=1, name="a", prompt="p")])
+
+    tasks.save_tasks(str(path), task_list)
+
+    assert "  max_task_review_rounds: 2\n" in _saved(path)
+    assert tasks.parse_tasks(_saved(path)).shared.max_task_review_rounds == 2
+
+
+def test_a_file_without_the_review_keys_does_not_gain_them(tmp_path: Path) -> None:
+    path = tmp_path / "tasks.yaml"
+
+    tasks.save_tasks(str(path), _one_task_list())
+
+    assert "task_review" not in _saved(path)
+    assert "max_task_review_rounds" not in _saved(path)

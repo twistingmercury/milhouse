@@ -81,6 +81,10 @@ class RunError(MilhouseError):
     """A task failed, or its state could not be saved."""
 
 
+class FindingsFileError(RunError):
+    """A review's findings file is missing or unusable; the message names the path and the reason."""
+
+
 class AfterRunFailedError(RunError):
     """An after_run action failed; every task is still completed."""
 

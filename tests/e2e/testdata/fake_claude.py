@@ -31,6 +31,10 @@ interface.
     FAKECLAUDE_READY_FILE           path to write this process's own PID once
                                     setup is complete and it is about to block
                                     or exit
+    FAKECLAUDE_FINDINGS_TEXT        text written to the findings file named in
+                                    stdin, but only on a call whose stdin
+                                    starts with the task review prompt; the
+                                    file is how a review hands its findings on
     FAKECLAUDE_BLOCK                "1" to block forever, after reading stdin and
                                     completing setup (record, descendant spawn,
                                     ready file), instead of exiting
@@ -55,11 +59,15 @@ zero exit, a result event.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import NoReturn
+
+REVIEW_PROMPT_START = b"# Task review"
+_FINDINGS_PATH = re.compile(rb"[^\s`]+findings-task[^\s`]+\.yaml")
 
 DEFAULT_RESULT = '{"state":"completed","error":""}'
 
@@ -74,6 +82,7 @@ def main() -> NoReturn:
     args = sys.argv[1:]
     stdin = sys.stdin.buffer.read()
     record_call(args, stdin)
+    write_findings(stdin)
     spawn_descendant()
     ready_file = os.environ.get("FAKECLAUDE_READY_FILE")
     if ready_file:
@@ -103,6 +112,18 @@ def record_call(args: list[str], stdin: bytes) -> None:
     record = {"argv": args, "stdin": stdin.decode("utf-8", errors="replace")}
     with open(record_file, "ab") as file:
         file.write(json.dumps(record).encode("utf-8") + b"\n")
+
+
+def write_findings(stdin: bytes) -> None:
+    text = os.environb.get(b"FAKECLAUDE_FINDINGS_TEXT")
+    if text is None or not stdin.startswith(REVIEW_PROMPT_START):
+        return
+
+    found = _FINDINGS_PATH.search(stdin)
+    if found is None:
+        fail("the review prompt names no findings file")
+
+    Path(os.fsdecode(found.group())).write_bytes(text)
 
 
 def spawn_descendant() -> None:

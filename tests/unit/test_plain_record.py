@@ -19,13 +19,16 @@ from milhouse.record.events import (
     Event,
     ActionFinished,
     ActionStarted,
+    IssueFiled,
+    IssuesSkipped,
     ResultRetried,
+    ReviewStepFinished,
     RunDone,
     SessionFinished,
     TaskFinished,
     TaskStarted,
 )
-from milhouse.tasks import Action, RunResult, Shared, Task, TaskList
+from milhouse.tasks import Action, Finding, RunResult, Shared, Task, TaskList
 
 pytestmark = pytest.mark.usefixtures("fake_claude")
 
@@ -100,6 +103,71 @@ def test_plain_front_end_reports_a_result_retry() -> None:
     PlainFrontEnd(events.append).result_retried(task, "abc", True)
 
     assert events == [ResultRetried(task, "abc", True)]
+
+
+def test_review_step_finished_prints_a_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    events: list[Event] = []
+    task = Task(id=2, name="Second", prompt="p2")
+
+    PlainFrontEnd(events.append).review_step_finished(task, "review", 1, None, 3, 4.0)
+
+    assert events == [ReviewStepFinished(task, "review", 1, None, 3, 4.0)]
+    assert capsys.readouterr().out == "task 2: review round 1 finished, findings: 3\n"
+
+
+def test_review_step_finished_prints_the_error_of_a_failed_step(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    task = Task(id=2, name="Second", prompt="p2")
+
+    PlainFrontEnd().review_step_finished(
+        task, "remediation", 1, "exit status 3", 0, 1.0
+    )
+
+    assert (
+        capsys.readouterr().out == "task 2: remediation round 1 failed: exit status 3\n"
+    )
+
+
+def test_issue_filed_prints_the_url_and_reports_the_event(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    events: list[Event] = []
+    task = Task(id=2, name="Second", prompt="p2")
+    finding = Finding(file="a.py", line=4, rule="never-nester", why="too deep")
+
+    PlainFrontEnd(events.append).issue_filed(task, finding, "https://x/issues/9", None)
+
+    assert events == [IssueFiled(task, finding, "https://x/issues/9", None)]
+    assert capsys.readouterr().out == "task 2: filed https://x/issues/9\n"
+
+
+def test_issue_filed_prints_the_error_when_filing_failed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    task = Task(id=2, name="Second", prompt="p2")
+    finding = Finding(file="a.py", line=4, rule="never-nester", why="too deep")
+
+    PlainFrontEnd().issue_filed(task, finding, None, "gh failed")
+
+    assert (
+        capsys.readouterr().out
+        == "task 2: could not file an issue for a.py:4: gh failed\n"
+    )
+
+
+def test_issues_skipped_prints_the_reason_and_reports_the_event(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    events: list[Event] = []
+    task = Task(id=2, name="Second", prompt="p2")
+
+    PlainFrontEnd(events.append).issues_skipped(task, "gh is not signed in")
+
+    assert events == [IssuesSkipped(task, "gh is not signed in")]
+    assert capsys.readouterr().out == "task 2: no issues filed: gh is not signed in\n"
 
 
 async def test_claude_stdout_lines_arrive_in_order_with_the_last_unterminated(

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from milhouse.tasks import Action, RunResult, Task
+from milhouse.tasks import Action, Finding, RunResult, Task
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,30 @@ class ResultRetried:
     task: Task
     session_id: str
     recovered: bool  # the follow-up gave a valid result line, whatever its state
+
+
+@dataclass(frozen=True)
+class ReviewStepFinished:
+    task: Task
+    kind: str  # "review", "remediation" or "final review"
+    round: int
+    error: str | None  # the step's failure text, None when it succeeded
+    findings: int  # how many findings the review left
+    seconds: float
+
+
+@dataclass(frozen=True)
+class IssueFiled:
+    task: Task
+    finding: Finding
+    url: str | None  # set when the issue was filed
+    error: str | None  # set when filing it failed
+
+
+@dataclass(frozen=True)
+class IssuesSkipped:
+    task: Task
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -65,6 +89,9 @@ Event = (
     | Activity
     | SessionFinished
     | ResultRetried
+    | ReviewStepFinished
+    | IssueFiled
+    | IssuesSkipped
     | ActionStarted
     | ActionFinished
     | TaskFinished

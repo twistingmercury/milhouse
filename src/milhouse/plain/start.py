@@ -6,6 +6,7 @@ from datetime import datetime
 from importlib import metadata
 from pathlib import Path
 
+from milhouse.config import ReviewSettings
 from milhouse.engine.loop import (
     RunOptions,
     read_tasks,
@@ -35,6 +36,7 @@ async def start(
     reset: bool = False,
     sandbox_settings: str = "",
     stop: Stop | None = None,
+    review: ReviewSettings | None = None,
 ) -> None:
     """Run the loop in plain mode: load, then run every pending task.
 
@@ -59,6 +61,7 @@ async def start(
             session_args,
             log,
             stop or Stop(),
+            review,
         )
     finally:
         log.close()
@@ -108,6 +111,7 @@ async def _run_logged(
     session_args: Sequence[str],
     log: RunLog,
     stop: Stop,
+    review: ReviewSettings | None,
 ) -> None:
     options = RunOptions(
         tasks_file=tasks_file,
@@ -115,6 +119,8 @@ async def _run_logged(
         session_args=session_args,
         stop=stop,
         log_dir=str(log.path.parent),
+        review=review,
+        run_folder=str(log.path),
     )
     try:
         await run(task_list, options, PlainFrontEnd(record=log.record))

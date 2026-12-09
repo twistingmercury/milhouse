@@ -18,6 +18,8 @@ from helpers import (
     write_file,
 )
 
+from milhouse.config import ReviewSettings
+from milhouse.engine.loop import RunOptions
 from milhouse.engine.sandbox import bypass_args
 from milhouse.errors import (
     FAILED_TASKS_MESSAGE,
@@ -27,6 +29,7 @@ from milhouse.errors import (
     RunError,
     RunLogError,
 )
+from milhouse.plain import start as start_module
 from milhouse.plain.start import start
 from milhouse.record.events import Activity, Event
 from milhouse.record.runlog import RunLog, run_dir
@@ -58,6 +61,7 @@ async def _start(
     tasks_file: str,
     reset_failed: bool = False,
     sandbox_settings: str = "",
+    review: ReviewSettings | None = None,
 ) -> None:
     await start(
         tasks_file,
@@ -65,6 +69,7 @@ async def _start(
         bypass_args(),
         reset_failed,
         sandbox_settings=sandbox_settings,
+        review=review,
     )
 
 
@@ -340,6 +345,29 @@ async def test_start_logs_the_run_beside_the_task_file(
     assert events[-1] == "run_finished"
     detail = (folder / "task-1.log").read_text(encoding="utf-8")
     assert detail != "", "Claude's output is in the detail file"
+
+
+async def test_run_options_carry_the_run_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tasks_file = write_file(tmp_path / "tasks.yaml", ONE_TASK_YAML)
+    review = ReviewSettings(
+        review_prompt="review", remediation_prompt="remediate", max_rounds=2
+    )
+    seen: list[RunOptions] = []
+
+    async def capture(
+        task_list: object, options: RunOptions, front_end: object
+    ) -> None:
+        seen.append(options)
+
+    monkeypatch.setattr(start_module, "run", capture)
+
+    await _start(tasks_file, review=review)
+
+    (options,) = seen
+    assert options.run_folder == str(_run_folder(tasks_file))
+    assert options.review is review
 
 
 async def test_start_logs_the_run_info(record: Path, tmp_path: Path) -> None:

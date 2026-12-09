@@ -6,19 +6,25 @@ import platform
 import signal
 import sys
 from collections.abc import Callable, Coroutine
+from functools import partial
 from importlib import metadata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from milhouse.config import (
+    Config,
+    ReviewSettings,
     SandboxDefault,
     config_dir,
     config_folder_exists,
     create_folder,
     load,
     paths_to_create,
+    refresh_placeholder_prompts,
+    review_settings,
 )
+from milhouse.engine.loop import read_tasks
 from milhouse.engine.sandbox import bypass_args, sandbox_args, settings_args
 from milhouse.engine.stop import Stop
 from milhouse.errors import (
@@ -27,6 +33,7 @@ from milhouse.errors import (
     MilhouseError,
     RefusedError,
     RunCancelledError,
+    TaskFileError,
     UsageError,
 )
 from milhouse.plain.dryrun import dry_run
@@ -195,11 +202,12 @@ class Answer:
 
 @dataclass(frozen=True)
 class _Startup:
-    """What the startup checks resolved for a run that goes on: the tasks file, the permission answer, and the session's flags."""
+    """What the startup checks resolved for a run that goes on: the tasks file, the permission answer, the session's flags, and the review settings."""
 
     tasks_file: str
     answer: Answer
     session: list[str]
+    review: ReviewSettings | None
 
 
 def _startup_checks(
@@ -221,6 +229,10 @@ def _startup_checks(
         tasks_file = resolve_dir(args.dir)
         _note_ignored_folder_sandbox(args.dir)
         config = load(dry_run=args.dry_run)
+        # A real run replaces a stale placeholder prompt before it reads the prompts; a dry run writes nothing.
+        if not args.dry_run:
+            _refresh_prompts(config)
+
         apply_sandbox_default(args, config.sandbox)
         answer = resolve_permissions(
             args.sandbox_settings, args.yolo, args.sandbox, args.dry_run
@@ -231,8 +243,9 @@ def _startup_checks(
 
         check_reset_flag(args.reset_failed, args.dry_run, args.validate)
         check_strict_flag(args.strict, args.dry_run)
+        review = _review_for(config, tasks_file, args.dry_run)
         if wants_tui(args):
-            return _open_view(args, tasks_file, answer)
+            return _open_view(args, tasks_file, answer, review, config)
 
         if not tasks_file:
             _report_missing_dir(parser)
@@ -243,7 +256,39 @@ def _startup_checks(
         print(f"error: {exc}", file=sys.stderr)
         return exc.exit_code
 
-    return _Startup(tasks_file, answer, session)
+    return _Startup(tasks_file, answer, session, review)
+
+
+def _review_for(
+    config: Config, tasks_file: str, dry_run: bool
+) -> ReviewSettings | None:
+    """Read the review prompts when a task opts in; no opt-in leaves them unread."""
+    if not _any_task_opts_in(tasks_file):
+        return None
+
+    # A dry run checks the prompts like a real run, so a bad one shows before the real run; it starts no session, so it drops the settings.
+    checked = review_settings(config, dry_run=dry_run)
+    if dry_run:
+        return None
+
+    return checked
+
+
+def _any_task_opts_in(tasks_file: str) -> bool:
+    """Report whether a task in the file has task_review: true.
+
+    A file that cannot be read or parsed counts as no opt-in, so its own error
+    is the one the user sees, from the same place as before.
+    """
+    if not tasks_file:
+        return False
+
+    try:
+        task_list = read_tasks(tasks_file)
+    except TaskFileError:
+        return False
+
+    return any(task.task_review for task in task_list.tasks)
 
 
 def _handle_missing_config_folder(dry_run: bool) -> int:
@@ -385,6 +430,12 @@ def _sync_skills() -> None:
         print(f"{change.verb} {change.path}")
 
 
+def _refresh_prompts(config: Config) -> None:
+    """Replace each prompt file that is still a v0.6.x placeholder, saying which."""
+    for path in refresh_placeholder_prompts(config):
+        print(f"Updated {path}")
+
+
 def resolve_dir(dir: str) -> str:
     """Turn a run folder into the task file path; no folder gives no path.
 
@@ -493,8 +544,18 @@ def wants_tui(args: argparse.Namespace) -> bool:
     return _terminal_attached()
 
 
-def _open_view(args: argparse.Namespace, tasks_file: str, answer: Answer) -> int:
-    """Open the full-screen view with what the flags already answer."""
+def _open_view(
+    args: argparse.Namespace,
+    tasks_file: str,
+    answer: Answer,
+    review: ReviewSettings | None,
+    config: Config,
+) -> int:
+    """Open the full-screen view with what the flags already answer.
+
+    The view gets a loader for the review prompts too: a task file chosen or
+    fixed there can opt in after startup looked.
+    """
     # Validates a given settings file; no run starts here.
     session_args(answer, dry_run=True)
     sandbox_file = answer.sandbox_file
@@ -505,6 +566,8 @@ def _open_view(args: argparse.Namespace, tasks_file: str, answer: Answer) -> int
         permissions=_permissions(sandbox_file, args.yolo),
         action_timeout=args.action_timeout or "",
         reset_failed=args.reset_failed,
+        review=review,
+        review_loader=partial(review_settings, config),
     )
     return run_app(settings)
 
@@ -597,6 +660,7 @@ def _route(args: argparse.Namespace, started: _Startup) -> int:
             args.reset_failed,
             sandbox_settings=answer.sandbox_file,
             stop=stop,
+            review=started.review,
         ),
         stop,
     )

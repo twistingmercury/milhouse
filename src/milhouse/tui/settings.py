@@ -1,9 +1,11 @@
 """What a full-screen run is set up with, and whether it can start yet."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from milhouse.config import ReviewSettings
 from milhouse.engine.sandbox import bypass_args, sandbox_args
 from milhouse.tasks import Action
 
@@ -37,6 +39,12 @@ class RunSettings:
 
     after_run: list[Action] | None = None
     """The run's own actions edited in the view; None when they were not touched."""
+
+    review: ReviewSettings | None = None
+    """What an opted-in task's review needs from the config, read at startup."""
+
+    review_loader: Callable[[], ReviewSettings] | None = None
+    """Reads the review prompts when the run's task file opts in and review is still None; a file chosen in the view is only known then."""
 
     def missing(self) -> str | None:
         """Say what stops a run from starting, or None when nothing does."""

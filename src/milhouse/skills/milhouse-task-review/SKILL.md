@@ -32,6 +32,10 @@ finding.
 - After the session, milhouse runs the task's own `actions`, then `shared.after_task`
   (a commit is one of these), outside the sandbox. Any failure fails the task
   and stops the run.
+- A task with `task_review: true` gets more sessions: after its own `actions`
+  pass, a review session, then remediation sessions for what it finds, with the
+  task's own `actions` run again after each. Those `actions` should be able to
+  fail on bad work, because they are what keeps a remediation honest.
 - A session must end with the JSON result line from the shared prompt. When an
   action commits, the shared prompt's `Do not commit` line is correct.
 

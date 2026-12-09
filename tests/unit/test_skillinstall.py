@@ -433,3 +433,12 @@ def _set_modes(root: Path, folder_mode: int, file_mode: int) -> None:
         path.chmod(folder_mode if path.is_dir() else file_mode)
 
     root.chmod(folder_mode)
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_each_bundled_skill_names_task_review(name: str) -> None:
+    text = (files("milhouse") / "skills" / name / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "task_review" in text

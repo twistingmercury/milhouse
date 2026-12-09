@@ -32,7 +32,9 @@ def run_stream_fake(
     return done.stdout.decode("utf-8").removesuffix("\n").split("\n")
 
 
-def run_plain_fake(fake_claude: Path, args: list[str], **env: str) -> tuple[int, str]:
+def run_plain_fake(
+    fake_claude: Path, args: list[str], stdin: bytes = b"prompt\n", **env: str
+) -> tuple[int, str]:
     """Run the fake claude in plain mode; return its exit code and decoded stdout."""
     claude = shutil.which("claude")
     assert claude == str(fake_claude / "claude")
@@ -40,7 +42,7 @@ def run_plain_fake(fake_claude: Path, args: list[str], **env: str) -> tuple[int,
     done = subprocess.run(
         [claude, *args],
         env={**os.environ, **env},
-        input=b"prompt\n",
+        input=stdin,
         stdout=subprocess.PIPE,
     )
     return done.returncode, done.stdout.decode("utf-8")
@@ -100,3 +102,52 @@ def test_fake_claude_stream_mode_honors_resume_output(fake_claude: Path) -> None
     result = json.loads(lines[-1])
     assert result["type"] == "result"
     assert result["result"] == "resumed"
+
+
+def test_fake_claude_script_gives_each_call_its_own_step(
+    fake_claude: Path, tmp_path: Path
+) -> None:
+    script = tmp_path / "script.json"
+    steps = [{"FAKECLAUDE_OUTPUT": "one"}, {"FAKECLAUDE_OUTPUT": "two"}]
+    script.write_text(json.dumps(steps), encoding="utf-8")
+    env = {"FAKECLAUDE_SCRIPT": str(script)}
+
+    _, first = run_plain_fake(fake_claude, ["--print"], **env)
+    _, second = run_plain_fake(fake_claude, ["--print"], **env)
+
+    assert (first, second) == ("one", "two")
+
+
+def test_fake_claude_script_with_no_step_left_fails_the_call(
+    fake_claude: Path, tmp_path: Path
+) -> None:
+    script = tmp_path / "script.json"
+    script.write_text("[{}]", encoding="utf-8")
+    env = {"FAKECLAUDE_SCRIPT": str(script)}
+
+    first_code, _ = run_plain_fake(fake_claude, ["--print"], **env)
+    second_code, _ = run_plain_fake(fake_claude, ["--print"], **env)
+
+    assert (first_code, second_code) == (0, 1)
+
+
+def test_fake_claude_writes_the_findings_where_the_prompt_names_them(
+    fake_claude: Path, tmp_path: Path
+) -> None:
+    findings = tmp_path / "findings-task3-round2.yaml"
+    prompt = f"Write your findings to {findings} and stop.\n".encode()
+
+    code, _ = run_plain_fake(
+        fake_claude, ["--print"], prompt, FAKECLAUDE_FINDINGS="[]\n"
+    )
+
+    assert code == 0
+    assert findings.read_text(encoding="utf-8") == "[]\n"
+
+
+def test_fake_claude_findings_with_no_path_in_the_prompt_fail_the_call(
+    fake_claude: Path,
+) -> None:
+    code, _ = run_plain_fake(fake_claude, ["--print"], FAKECLAUDE_FINDINGS="[]\n")
+
+    assert code == 1

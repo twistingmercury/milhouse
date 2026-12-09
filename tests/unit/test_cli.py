@@ -27,7 +27,7 @@ from helpers import (
 )
 
 from milhouse import cli
-from milhouse.config import SandboxDefault
+from milhouse.config import Config, ReviewSettings, SandboxDefault
 from milhouse.engine.sandbox import sandbox_args
 from milhouse.engine.stop import Stop
 from milhouse.errors import MilhouseError, RefusedError, RunCancelledError, UsageError
@@ -544,6 +544,7 @@ def _capture_start(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
         reset_failed: bool,
         sandbox_settings: str = "",
         stop: Stop | None = None,
+        review: ReviewSettings | None = None,
     ) -> None:
         sessions.append(session)
 
@@ -3092,3 +3093,195 @@ def test_a_real_run_still_reads_the_file_on_disk_sandbox_text(
 def _package_sandbox(file_name: str) -> Path:
     """The shipped copy of a sandbox file, as the package holds it."""
     return Path(cli.__file__).parent / "defaults" / "sandboxes" / file_name
+
+
+OLD_REVIEW_PLACEHOLDER = (
+    "The task review plan replaces this placeholder with the real task review prompt.\n"
+)
+
+
+def _prompt_file(home: Path, name: str) -> Path:
+    """The config folder's prompt file of that name."""
+    return home / ".local" / "milhouse" / "prompts" / name
+
+
+def _fake_review_settings(monkeypatch: pytest.MonkeyPatch) -> ReviewSettings:
+    """Make the startup read these settings, so a test can see where they end up."""
+    chosen = ReviewSettings(
+        review_prompt="review {findings_file}",
+        remediation_prompt="remediate {findings_file}",
+        max_rounds=7,
+    )
+    monkeypatch.setattr(cli, "review_settings", lambda config, dry_run=False: chosen)
+    return chosen
+
+
+OPTED_IN_YAML = (
+    "shared:\n  prompt: shared\ntasks:\n"
+    "  - id: 1\n    name: a\n    prompt: p\n    task_review: true\n"
+)
+
+
+def _opt_in(folder: Path) -> None:
+    """Make the run folder's one task ask for a review."""
+    (folder / "tasks.yaml").write_text(OPTED_IN_YAML, encoding="utf-8")
+
+
+def test_dry_run_reads_the_prompts(
+    home: Path, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_bytes(b"\xff\xfe not utf-8")
+    _opt_in(folder)
+
+    code = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
+
+    assert code == 3
+    assert f"{prompt} cannot be read" in capsys.readouterr().err
+
+
+def test_real_run_prints_updated_for_a_replaced_prompt(
+    home: Path,
+    folder: Path,
+    sessions: list[list[str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_text(OLD_REVIEW_PLACEHOLDER, encoding="utf-8")
+
+    code = cli.main(["-d", str(folder), "--yolo", "--plain"])
+
+    assert code == 0
+    assert capsys.readouterr().out == f"Updated {prompt}\n"
+    assert "{findings_file}" in prompt.read_text(encoding="utf-8")
+
+
+def test_marker_less_prompt_is_ignored_when_no_task_opts_in(
+    home: Path, folder: Path, sessions: list[list[str]]
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_text("no marker here\n", encoding="utf-8")
+
+    real = cli.main(["-d", str(folder), "--yolo", "--plain"])
+    dry = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
+
+    assert real == 0
+    assert dry == 0
+
+
+def test_marker_less_prompt_is_refused_when_a_task_opts_in(
+    home: Path, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_text("no marker here\n", encoding="utf-8")
+    _opt_in(folder)
+
+    real = cli.main(["-d", str(folder), "--yolo", "--plain"])
+    real_err = capsys.readouterr().err
+    dry = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
+    dry_err = capsys.readouterr().err
+
+    assert real == 3
+    assert dry == 3
+    assert f"{prompt} has no {{findings_file}} marker" in real_err
+    assert f"{prompt} has no {{findings_file}} marker" in dry_err
+
+
+def test_unparseable_task_file_keeps_its_own_error(
+    home: Path, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompt = _prompt_file(home, "task_review.md")
+    prompt.write_text("no marker here\n", encoding="utf-8")
+    (folder / "tasks.yaml").write_text("tasks: [unclosed\n", encoding="utf-8")
+
+    code = cli.main(["-d", str(folder), "--dry-run", "--yolo"])
+
+    err = capsys.readouterr().err
+    assert code == 3
+    assert "failed to parse yaml tasks" in err
+    assert str(prompt) not in err
+
+
+def test_route_passes_review_settings_to_plain_mode(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = _fake_review_settings(monkeypatch)
+    _opt_in(folder)
+    handed_over: list[ReviewSettings | None] = []
+
+    async def fake_start(
+        tasks_file: str,
+        action_timeout: str,
+        session: list[str],
+        reset_failed: bool,
+        sandbox_settings: str = "",
+        stop: Stop | None = None,
+        review: ReviewSettings | None = None,
+    ) -> None:
+        handed_over.append(review)
+
+    monkeypatch.setattr(cli, "start", fake_start)
+
+    code = cli.main(["-d", str(folder), "--yolo", "--plain"])
+
+    assert code == 0
+    assert handed_over == [chosen]
+
+
+def test_open_view_passes_review_settings_to_the_view(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = _fake_review_settings(monkeypatch)
+    _opt_in(folder)
+    seen = _capture_view(monkeypatch)
+
+    code = cli.main(["-d", str(folder), "--yolo"])
+
+    assert code == 0
+    assert seen[0].review is chosen
+
+
+def test_open_view_gives_the_view_a_review_loader(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = _fake_review_settings(monkeypatch)
+    seen = _capture_view(monkeypatch)
+
+    code = cli.main(["-d", str(folder), "--yolo"])
+
+    assert code == 0
+    assert seen[0].review is None
+    assert seen[0].review_loader is not None
+    assert seen[0].review_loader() is chosen
+
+
+def test_a_dry_run_checks_the_review_prompts_but_drops_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tasks_file = tmp_path / "tasks.yaml"
+    tasks_file.write_text(
+        "shared:\n  prompt: do it\ntasks:\n"
+        "  - id: 1\n    name: First\n    prompt: p\n    task_review: true\n"
+    )
+    checked: list[bool] = []
+
+    def fake_review_settings(config: object, dry_run: bool) -> ReviewSettings:
+        checked.append(dry_run)
+        return ReviewSettings(
+            review_prompt="review", remediation_prompt="remediate", max_rounds=2
+        )
+
+    monkeypatch.setattr(cli, "review_settings", fake_review_settings)
+    config = Config(
+        sandbox=None,
+        task_review_prompt="",
+        task_review_max_rounds=1,
+        task_remediation_prompt="",
+    )
+
+    dry = cli._review_for(config, str(tasks_file), dry_run=True)
+    real = cli._review_for(config, str(tasks_file), dry_run=False)
+
+    assert checked == [True, False]
+    assert dry is None
+    assert real is not None

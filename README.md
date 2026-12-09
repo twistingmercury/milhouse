@@ -25,7 +25,8 @@
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/) and the `claude` CLI on your PATH.
+You need [uv](https://docs.astral.sh/uv/) and the `claude` CLI on your PATH. Task review
+also needs the [GitHub CLI](https://cli.github.com/) (`gh`), logged in.
 
 ```sh
 uv tool install milhouse
@@ -57,6 +58,7 @@ Everything a user needs lives in the [wiki](https://github.com/twistingmercury/m
 | Make a first run                           | [Your first run](https://github.com/twistingmercury/milhouse/wiki/Your-first-run)                           |
 | Write a task file                          | [Write a task file](https://github.com/twistingmercury/milhouse/wiki/Write-a-task-file)                     |
 | Run commands around tasks (tests, commits) | [Actions](https://github.com/twistingmercury/milhouse/wiki/Actions)                                         |
+| Have a task's work reviewed and fixed      | [Task review](https://github.com/twistingmercury/milhouse/wiki/Task-review)                                 |
 | Choose what sessions may touch             | [Permissions and the sandbox](https://github.com/twistingmercury/milhouse/wiki/Permissions-and-the-sandbox) |
 | Use the full-screen view                   | [Reading the screen](https://github.com/twistingmercury/milhouse/wiki/Reading-the-screen)                   |
 | Script it, read the logs and exit codes    | [Plain mode and the run log](https://github.com/twistingmercury/milhouse/wiki/Plain-mode-and-the-run-log)   |
@@ -74,6 +76,10 @@ its own `actions` and then the file's `shared.after_task` actions run, and the t
 counts as done only if every action exits zero. The file is saved after every task, and
 the first failed task stops the run. After the last task, `shared.after_run` runs once.
 
+A task that opts in with `task_review` gets a review, then a remediation of what the review
+found, and a final review when the rounds run out. Findings still open at the end become
+GitHub issues.
+
 Full design: [docs/design/00_overview.md](https://github.com/twistingmercury/milhouse/blob/develop/docs/design/00_overview.md). Decisions are
 recorded as ADRs in [docs/design/02_architectural_decisions.md](https://github.com/twistingmercury/milhouse/blob/develop/docs/design/02_architectural_decisions.md),
 and each build plan is in [docs/plans/](https://github.com/twistingmercury/milhouse/tree/develop/docs/plans/).
@@ -81,9 +87,10 @@ and each build plan is in [docs/plans/](https://github.com/twistingmercury/milho
 ## Key Considerations
 
 - Supported platforms are Linux and macOS only.
-- No automatic retries: at most one attempt per task per run. The one exception
-  is a session that exits 0 without a result line: milhouse resumes it once and asks
-  for only that line.
+- No automatic retries: at most one attempt per task per run. An opted-in task gets
+  more than one session, since its review and remediation each run in their own. The one
+  other exception is a session that exits 0 without a result line: milhouse resumes it
+  once and asks for only that line.
 - The first run on a machine needs a one-time setup: `milhouse` asks before creating
   `~/.local/milhouse` (its `config.yaml` and prompt files) and then stops. Without a
   terminal, or with `--dry-run`, it refuses with `config-setup-missing` and creates

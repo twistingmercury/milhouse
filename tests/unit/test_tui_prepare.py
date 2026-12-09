@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 from helpers import block_saving, write_file
 
+from milhouse.config import ReviewSettings
 from milhouse.engine.sandbox import sandbox_args
 from milhouse.engine.stop import Stop
 from milhouse.errors import (
+    INVALID_CONFIG,
     TASK_FILE_UNWRITABLE,
     FailedTasksError,
     RefusedError,
@@ -360,3 +362,128 @@ async def test_prepare_writes_nothing_for_a_file_answer(work_dir: Path) -> None:
     prepared.close()
 
     assert sandbox.read_bytes() == b'{"sandbox": {"enabled": true}}'
+
+
+OPTED_IN_TASKS = """shared:
+  prompt: do it
+tasks:
+  - id: 1
+    name: First
+    prompt: p
+    task_review: true
+"""
+
+
+async def test_opted_in_task_forces_logging_on(work_dir: Path) -> None:
+    settings = _settings(work_dir, logging=False)
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+
+    prepared = await prepare(settings)
+
+    assert prepared.log is not None
+    assert prepared.options.run_folder == str(prepared.log.path)
+    prepared.close()
+
+
+async def test_logging_stays_off_without_an_opted_in_task(work_dir: Path) -> None:
+    settings = _settings(work_dir, logging=False)
+
+    prepared = await prepare(settings)
+
+    assert prepared.log is None
+    assert prepared.options.run_folder == ""
+    prepared.close()
+
+
+async def test_prepare_carries_the_review_settings(work_dir: Path) -> None:
+    review = ReviewSettings(
+        review_prompt="review", remediation_prompt="remediate", max_rounds=2
+    )
+    settings = _settings(work_dir, review=review)
+
+    prepared = await prepare(settings)
+
+    assert prepared.options.review is review
+    prepared.close()
+
+
+async def test_prepare_reads_the_review_settings_when_a_task_opts_in(
+    work_dir: Path,
+) -> None:
+    loaded = ReviewSettings(
+        review_prompt="review", remediation_prompt="remediate", max_rounds=3
+    )
+    settings = _settings(work_dir, review_loader=lambda: loaded)
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+
+    prepared = await prepare(settings)
+
+    assert prepared.options.review is loaded
+    assert settings.review is loaded
+    prepared.close()
+
+
+async def test_prepare_never_calls_the_loader_without_an_opted_in_task(
+    work_dir: Path,
+) -> None:
+    calls: list[str] = []
+
+    def loader() -> ReviewSettings:
+        calls.append("called")
+        raise AssertionError("the loader must not run")
+
+    settings = _settings(work_dir, review_loader=loader)
+
+    prepared = await prepare(settings)
+
+    assert calls == []
+    assert prepared.options.review is None
+    prepared.close()
+
+
+async def test_prepare_refuses_when_the_loader_refuses(work_dir: Path) -> None:
+    def loader() -> ReviewSettings:
+        raise RefusedError(INVALID_CONFIG, "task_review.md has no marker")
+
+    settings = _settings(work_dir, review_loader=loader)
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+
+    with pytest.raises(RefusedError, match="task_review.md"):
+        await prepare(settings)
+
+
+async def test_prepare_keeps_review_settings_that_were_already_read(
+    work_dir: Path,
+) -> None:
+    already = ReviewSettings(
+        review_prompt="review", remediation_prompt="remediate", max_rounds=1
+    )
+
+    def loader() -> ReviewSettings:
+        raise AssertionError("settings were already read")
+
+    settings = _settings(work_dir, review=already, review_loader=loader)
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+
+    prepared = await prepare(settings)
+
+    assert prepared.options.review is already
+    prepared.close()
+
+
+async def test_prepare_writes_nothing_when_the_loader_refuses(work_dir: Path) -> None:
+    def loader() -> ReviewSettings:
+        raise RefusedError(INVALID_CONFIG, "task_review.md has no marker")
+
+    settings = _settings(
+        work_dir, review_loader=loader, after_task=[Action(command="true")]
+    )
+    write_file(Path(settings.tasks_file), OPTED_IN_TASKS)
+    before = Path(settings.tasks_file).read_bytes()
+
+    with pytest.raises(RefusedError):
+        await prepare(settings)
+
+    assert Path(settings.tasks_file).read_bytes() == before
+    assert not settings.log_folder().exists()
+    assert settings.review is None

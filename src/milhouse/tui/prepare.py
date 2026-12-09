@@ -53,8 +53,9 @@ async def prepare(settings: RunSettings, stop: Stop | None = None) -> Prepared:
     that handle no signals.
     """
     task_list = read_tasks(settings.tasks_file)
+    _load_review_settings(settings, task_list)
     session_args = settings.session_args()
-    log_path = _log_folder(settings)
+    log_path = _log_folder(settings, task_list)
     # In memory only: the view's own copy was reset for display, and this one
     # is read again from disk.
     reset_count = reset_in_memory(task_list) if settings.reset_failed else 0
@@ -66,6 +67,8 @@ async def prepare(settings: RunSettings, stop: Stop | None = None) -> Prepared:
         session_args=session_args,
         stop=Stop() if stop is None else stop,
         log_dir=str(settings.log_folder()),
+        review=settings.review,
+        run_folder="" if log_path is None else str(log_path),
     )
     prepared = Prepared(task_list, options, log)
     # After the log opens, so a check or the log failing never leaves the task file rewritten.
@@ -78,9 +81,27 @@ async def prepare(settings: RunSettings, stop: Stop | None = None) -> Prepared:
     return prepared
 
 
-def _log_folder(settings: RunSettings) -> Path | None:
-    """Return the new run's log folder, or None with logging off."""
-    if not settings.logging:
+def _load_review_settings(settings: RunSettings, task_list: TaskList) -> None:
+    """Read the review prompts when a task opts in and startup could not, so a bad prompt refuses the start.
+
+    The file may have been chosen or fixed in the view, after startup looked.
+    """
+    if settings.review is not None or settings.review_loader is None:
+        return
+
+    if not any(task.task_review for task in task_list.tasks):
+        return
+
+    settings.review = settings.review_loader()
+
+
+def _log_folder(settings: RunSettings, task_list: TaskList) -> Path | None:
+    """Return the new run's log folder, or None with logging off.
+
+    An opted-in task forces logging on: its findings files live in the run folder.
+    """
+    opted_in = any(task.task_review for task in task_list.tasks)
+    if not settings.logging and not opted_in:
         return None
 
     return run_dir(settings.log_folder(), datetime.now().astimezone())
