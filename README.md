@@ -14,6 +14,11 @@
 
 ---
 
+## Full disclosure
+
+I actually use milhouse to develop and improve milhouse. So, milhouse heavily
+"eats its own dogfood" :-)
+
 ## Table of Contents
 
 - [Install](#install)
